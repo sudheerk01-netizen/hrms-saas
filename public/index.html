@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HRMS Cloud</title><link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#2563eb">
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f3f4f6;color:#111}
+header{background:#2563eb;color:#fff;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap}
+nav button{background:none;border:0;color:#fff;padding:8px 10px;cursor:pointer;font-size:14px}nav button.on{border-bottom:2px solid #fff}
+main{max-width:1000px;margin:16px auto;padding:0 12px}
+.card{background:#fff;border-radius:8px;padding:14px;margin-bottom:14px;box-shadow:0 1px 3px #0002}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.stat{font-size:28px;font-weight:700}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px;border-bottom:1px solid #eee;text-align:left}
+input,select{padding:7px;margin:3px 3px 3px 0;border:1px solid #ccc;border-radius:5px}
+button.p{background:#2563eb;color:#fff;border:0;padding:8px 12px;border-radius:5px;cursor:pointer}
+#err{color:#b91c1c;margin:8px 0}#ok{color:#15803d}.auth{max-width:380px;margin:40px auto}
+</style></head><body>
+<div id="app"></div>
+<script>
+const $=s=>document.querySelector(s);let T=localStorage.t,ME=null,TAB='dashboard';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(m,p,b){const r=await fetch('/api'+p,{method:m,headers:{'Content-Type':'application/json',Authorization:'Bearer '+T},body:b?JSON.stringify(b):undefined});
+ const j=await r.json();if(r.status===401&&T){logout();}if(!r.ok)throw new Error(j.error);return j}
+function logout(){localStorage.removeItem('t');T=null;ME=null;render()}
+const msg=(e,ok)=>{$('#err').className=ok?'':'';$('#err').style.color=ok?'#15803d':'#b91c1c';$('#err').textContent=e}
+const guard=f=>async(...a)=>{try{await f(...a)}catch(e){msg(e.message)}};
+async function authForm(kind){const f=Object.fromEntries([...document.querySelectorAll('.auth input')].map(i=>[i.name,i.value]));
+ const r=await api('POST','/'+kind,f);T=r.token;localStorage.t=T;render()}
+function authView(signup){$('#app').innerHTML=`<div class="card auth"><h2>HRMS Cloud</h2><div id="err"></div>
+ ${signup?'<input name="company" placeholder="Company name"><input name="name" placeholder="Your name">':''}
+ <input name="email" placeholder="Email"><input name="password" type="password" placeholder="Password (8+ chars)"><br>
+ <button class="p" onclick="guard(authForm)('${signup?'signup':'login'}')">${signup?'Create workspace':'Login'}</button>
+ <p><a href="#" onclick="authView(${!signup});return false">${signup?'Have an account? Login':'New company? Sign up'}</a></p></div>`}
+const tabs=()=>['dashboard','attendance','leaves','payroll',...(['org_admin','hr'].includes(ME.role)?['employees']:[])];
+async function render(){if(!T)return authView(false);try{ME=await api('GET','/me')}catch{return authView(false)}
+ $('#app').innerHTML=`<header><b>${esc(ME.org.name)} · ${esc(ME.org.plan)}</b><nav>${tabs().map(t=>`<button class="${t==TAB?'on':''}" onclick="TAB='${t}';render()">${t}</button>`).join('')}<button onclick="logout()">Logout (${esc(ME.employee?.name)} / ${ME.role})</button></nav></header><main><div id="err"></div><div id="view"></div></main>`;
+ try{await views[TAB]()}catch(e){msg(e.message)}}
+const tbl=(cols,rows)=>`<table><tr>${cols.map(c=>`<th>${c}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')}</table>`;
+const HR=()=>['org_admin','hr'].includes(ME.role);
+const views={
+ async dashboard(){const d=await api('GET','/dashboard');$('#view').innerHTML=`<div class="grid">${[['Employees',d.totalEmployees],['Present today',d.presentToday],['Pending leaves',d.pendingLeaves],['Monthly CTC ₹',d.monthlyCtc]].map(([k,v])=>`<div class="card"><div>${k}</div><div class="stat">${esc(v)}</div></div>`).join('')}</div>
+ <div class="card"><b>By department</b>${tbl(['Department','Count'],d.byDepartment.map(x=>[esc(x.department||'-'),x.count]))}</div>`},
+ async attendance(){const a=await api('GET','/attendance');$('#view').innerHTML=`<div class="card"><button class="p" onclick="guard(async()=>{await api('POST','/attendance/check-in');render()})()">Check in</button> <button class="p" onclick="guard(async()=>{await api('POST','/attendance/check-out');render()})()">Check out</button></div>
+ <div class="card">${tbl(['Employee','Day','In','Out'],a.map(x=>[esc(x.name),x.day,x.check_in?new Date(x.check_in).toLocaleTimeString():'',x.check_out?new Date(x.check_out).toLocaleTimeString():'']))}</div>`},
+ async leaves(){const l=await api('GET','/leaves');const can=['org_admin','hr','manager'].includes(ME.role);
+ $('#view').innerHTML=`<div class="card"><b>Apply for leave</b><br><select id="lt"><option>casual</option><option>sick</option><option>earned</option><option>unpaid</option></select><input id="lf" type="date"><input id="lto" type="date"><input id="lr" placeholder="Reason">
+ <button class="p" onclick="guard(async()=>{await api('POST','/leaves',{type:lt.value,from_date:lf.value,to_date:lto.value,reason:lr.value});render()})()">Submit</button></div>
+ <div class="card">${tbl(['Employee','Type','From','To','Days','Status',''],l.map(x=>[esc(x.name),x.type,x.from_date,x.to_date,x.days,x.status,can&&x.status=='pending'&&x.emp_id!=ME.employee.id?`<button onclick="guard(async()=>{await api('POST','/leaves/${x.id}/decision',{decision:'approved'});render()})()">Approve</button> <button onclick="guard(async()=>{await api('POST','/leaves/${x.id}/decision',{decision:'rejected'});render()})()">Reject</button>`:'']))}</div>`},
+ async payroll(){const p=await api('GET','/payslips');$('#view').innerHTML=(HR()?`<div class="card"><input id="pm" type="month"><button class="p" onclick="guard(async()=>{const r=await api('POST','/payroll/run',{month:pm.value});await render();msg('Processed '+r.processed+' payslips',true)})()">Run payroll</button></div>`:'')+
+ `<div class="card">${tbl(['Month','Employee','Gross','PF','PT','Net','LOP days'],p.map(x=>[x.month,esc(x.name),x.data.earnings.gross,x.data.deductions.employeePF,x.data.deductions.professionalTax,'<b>'+x.data.net+'</b>',x.data.lopDays]))}</div>`},
+ async employees(){const e=await api('GET','/employees');$('#view').innerHTML=`<div class="card"><b>Add employee</b><br><input id="en" placeholder="Name"><input id="ee" placeholder="Email"><input id="ed" placeholder="Department"><input id="eg" placeholder="Designation"><input id="ec" type="number" placeholder="Annual CTC ₹"><select id="er"><option>employee</option><option>manager</option><option>hr</option></select>
+ <button class="p" onclick="guard(async()=>{const r=await api('POST','/employees',{name:en.value,email:ee.value,department:ed.value,designation:eg.value,annual_ctc:ec.value,role:er.value});await render();msg('Created '+r.code+' – temp password: '+r.tempPassword,true)})()">Add</button></div>
+ <div class="card">${tbl(['Code','Name','Email','Dept','Designation','CTC','Status'],e.map(x=>[x.code,esc(x.name),esc(x.email),esc(x.department),esc(x.designation),x.annual_ctc,x.status]))}</div>`}};
+render();
+</script></body></html>
