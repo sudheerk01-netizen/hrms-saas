@@ -145,6 +145,31 @@ server.listen(0, async () => {
     const revRes = await fetch(base + '/v1/directory', { headers: { 'X-API-Key': ak.j.apiKey } });
     ok(revRes.status === 401, 'revoked API key rejected');
 
+    // 18. Shifts & Roster
+    const sh = await call('POST', '/shifts', { name: 'General', start_time: '09:00', end_time: '18:00', days: 'Mon-Fri' }, A);
+    ok(sh.j.id > 0, 'shift template created');
+    ok((await call('POST', '/roster', { emp_id: e.j.id, shift_id: sh.j.id, week_start: '2026-12-14' }, A)).j.id > 0, 'employee assigned to shift roster');
+
+    // 19. LMS Courses, Auto-Scored Quiz & Certificate
+    const crs = await call('POST', '/courses', { title: 'Data Privacy 101', category: 'Compliance', content: 'Always lock screens.', quiz_question: 'Lock screens? (yes/no)', quiz_answer: 'yes' }, A);
+    ok((await call('POST', `/courses/${crs.j.id}/complete`, { answer: 'no' }, E)).s === 400, 'wrong quiz answer rejected');
+    const comp = await call('POST', `/courses/${crs.j.id}/complete`, { answer: 'yes' }, E);
+    ok(comp.s === 200 && comp.j.cert_serial.startsWith('KH-'), 'course completed & certificate issued');
+
+    // 20. E-Sign & Document Vault
+    const es = await call('POST', '/esign', { emp_id: e.j.id, title: 'NDA Agreement', body: 'Confidentiality terms...' }, A);
+    ok((await call('POST', `/esign/${es.j.id}/sign`, { signature_name: 'Ann' }, A)).s === 400, 'only assigned recipient can sign');
+    ok((await call('POST', `/esign/${es.j.id}/sign`, { signature_name: 'Emp One' }, E)).s === 200, 'recipient digitally signed document');
+    ok((await call('POST', '/vault', { folder: 'HR', title: 'Salary Band Sheet', visibility: 'hr', content: 'Confidential' }, A)).j.id > 0, 'HR-only vault item stored');
+    ok((await call('POST', '/vault', { folder: 'SOP', title: 'Handbook', visibility: 'all', content: 'Welcome!' }, A)).j.id > 0, 'public vault item stored');
+    ok((await call('GET', '/vault', null, E)).j.length === 1, 'employee sees only all-staff vault items');
+
+    // 21. Task Templates & Full & Final (FnF) Settlement
+    const tpl = await call('POST', '/task-templates', { name: 'New Hire IT', tasks: ['Create email', 'Ship laptop'] }, A);
+    ok((await call('POST', `/task-templates/${tpl.j.id}/apply`, { assignee_id: e.j.id }, A)).j.created === 2, 'task template created 2 tasks');
+    const fnf = await call('POST', '/payroll/fnf', { emp_id: e.j.id, exit_date: '2026-12-20', worked_days: 20, unused_leave_days: 5 }, A);
+    ok(fnf.s === 200 && fnf.j.data.leaveEncashment > 0 && fnf.j.data.loanRecovery === 60000, 'FnF computed prorated pay, leave encashment & loan recovery');
+
     console.log(`\nAll ${pass} checks passed`);
   } catch (err) {
     console.error('FAIL', err.message);

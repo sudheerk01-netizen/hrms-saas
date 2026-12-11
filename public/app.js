@@ -21,6 +21,8 @@ const ICONS = {
   recruitment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>',
   performance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
   compliance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  lms: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 10v6M2 10l10-5 10 5-10 5z"/><path d="M6 12v5c3 3 9 3 12 0v-5"/></svg>',
+  esign: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
   analytics: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>',
   tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
   daily: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>',
@@ -142,9 +144,9 @@ async function submitPunch(action, selfie) {
 
 // Navigation structure (Overview + People & HR + Work & Finance)
 const NAV = [
-  { grp: 'Overview', items: [['dashboard', 'Dashboard'], ['attendance', 'Attendance'], ['leaves', 'Leaves'], ['chat', 'Chat & Notices']] },
-  { grp: 'People & HR', items: [['employees', 'Employees', () => HR()], ['onboarding', 'Onboarding'], ['recruitment', 'Recruitment', () => MGR()], ['performance', 'Goals & Kudos'], ['compliance', 'Compliance & CPD'], ['analytics', 'Workforce Analytics', () => MGR()]] },
-  { grp: 'Work & Finance', items: [['tasks', 'Projects & Tasks'], ['daily', 'Daily Work'], ['payroll', 'Payroll & Expenses'], ['crm', 'CRM (Leads & Clients)'], ['settings', 'Admin & API'], ['support', 'Support & Concerns']] },
+  { grp: 'Overview', items: [['dashboard', 'Dashboard'], ['attendance', 'Attendance & Shifts'], ['leaves', 'Leaves'], ['chat', 'Chat & Notices']] },
+  { grp: 'People & HR', items: [['employees', 'Employees', () => HR()], ['onboarding', 'Onboarding'], ['recruitment', 'Recruitment', () => MGR()], ['performance', 'Goals & Kudos'], ['lms', 'Learning (LMS)'], ['esign', 'E-Sign & Vault'], ['compliance', 'Compliance & CPD'], ['analytics', 'Workforce Analytics', () => MGR()]] },
+  { grp: 'Work & Finance', items: [['tasks', 'Projects & Tasks'], ['daily', 'Daily Work'], ['payroll', 'Payroll & FnF'], ['crm', 'CRM (Leads & Clients)'], ['settings', 'Admin & API'], ['support', 'Support & Concerns']] },
 ];
 
 async function render() {
@@ -217,7 +219,7 @@ const views = {
   },
 
   async attendance() {
-    const [rows, locs] = await Promise.all([api('GET', '/attendance'), api('GET', '/locations')]);
+    const [rows, locs, shifts, roster, emps] = await Promise.all([api('GET', '/attendance'), api('GET', '/locations'), api('GET', '/shifts'), api('GET', '/roster'), MGR() ? api('GET', '/employees') : Promise.resolve([])]);
     window._attRows = rows;
     $('#view').innerHTML = `<div class="card"><h3>Face & Geofenced Attendance + Break Tracker</h3>
       <div class="row">
@@ -227,6 +229,20 @@ const views = {
         <button class="p" onclick="captureSelfie('check-out')">Check Out (Face)</button>
         <button class="s" onclick="downloadCsv('attendance.csv',[['Employee','Day','Status','In','Out','Break(m)','Geofence'],...window._attRows.map(x=>[x.name,x.day,x.status,x.check_in||'',x.check_out||'',x.break_mins||0,x.location_name||''])])">Export CSV</button>
       </div></div>
+      <div class="cols">
+        <div class="card"><h3>Shift Templates</h3>
+          ${HR() ? `<div class="row"><input id="shn" placeholder="Shift (e.g. Morning)"><input id="shs" type="time" value="09:00"><input id="she" type="time" value="18:00"><input id="shd" value="Mon-Fri" style="width:90px">
+          <button class="p" onclick="guard(async()=>{await api('POST','/shifts',{name:shn.value,start_time:shs.value,end_time:she.value,days:shd.value});render()})()">Add Shift</button></div>` : ''}
+          ${tbl(['Shift', 'Timing', 'Days'], shifts.map((s) => [`<b>${esc(s.name)}</b>`, `${s.start_time}–${s.end_time}`, badge(s.days, 'info')]))}
+        </div>
+        <div class="card"><h3>Employee Shift Roster</h3>
+          ${MGR() && shifts.length ? `<div class="row"><select id="re_e">${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+          <select id="re_s">${shifts.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select>
+          <input id="re_w" type="date" value="${new Date().toISOString().slice(0, 10)}">
+          <button class="p" onclick="guard(async()=>{await api('POST','/roster',{emp_id:re_e.value,shift_id:re_s.value,week_start:re_w.value});render()})()">Assign</button></div>` : ''}
+          ${tbl(['Employee', 'Shift', 'Week Start'], roster.map((r) => [esc(r.emp_name), `${esc(r.shift_name)} (${r.start_time}–${r.end_time})`, r.week_start]))}
+        </div>
+      </div>
       ${HR() ? `<div class="card"><h3>Geofence Office / Job Sites</h3><div class="row">
         <input id="gln" placeholder="Office / Site name"><input id="glat" type="number" step="any" placeholder="Latitude"><input id="glng" type="number" step="any" placeholder="Longitude"><input id="grad" type="number" value="250" placeholder="Radius (m)">
         <button class="s" onclick="getCoords().then(c=>{if(c.lat){glat.value=c.lat.toFixed(6);glng.value=c.lng.toFixed(6)}else msg('GPS unavailable',false)})">Use My GPS</button>
@@ -267,7 +283,7 @@ const views = {
   },
 
   async payroll() {
-    const [p, exps, loans, emps] = await Promise.all([api('GET', '/payslips'), api('GET', '/expenses'), api('GET', '/loans'), HR() ? api('GET', '/employees') : Promise.resolve([])]);
+    const [p, exps, loans, emps, fnfs] = await Promise.all([api('GET', '/payslips'), api('GET', '/expenses'), api('GET', '/loans'), HR() ? api('GET', '/employees') : Promise.resolve([]), HR() ? api('GET', '/payroll/fnf') : Promise.resolve([])]);
     window._slips = p; const cur = ME.org.currency || '₹';
     $('#view').innerHTML = (HR() ? `<div class="card"><h3>Dual-Mode Payroll Engine</h3><div class="row">
       <input id="pm" type="month" value="${new Date().toISOString().slice(0, 7)}">
@@ -298,22 +314,35 @@ const views = {
             <button class="p" onclick="guard(async()=>{await api('POST','/loans',{emp_id:lemp.value,amount:lamt.value,emi_months:lmos.value});render()})()">Issue</button></div>` : ''}
           ${tbl(['Employee', 'Amount', 'EMI / Mo', 'Remaining', 'Status'], loans.map((l) => [esc(l.emp_name), cur + l.amount, cur + l.monthly_emi, cur + l.remaining, badge(l.status, 'info')]))}
         </div>
-      </div>`;
+      </div>
+      ${HR() ? `<div class="card"><h3>Full & Final (FnF) Settlement & Leave Encashment</h3><div class="row">
+        <select id="fn_e">${emps.map((e) => `<option value="${e.id}">${esc(e.name)} (${e.code})</option>`).join('')}</select>
+        <input id="fn_d" type="date" value="${new Date().toISOString().slice(0, 10)}">
+        <input id="fn_w" type="number" placeholder="Worked days" style="width:120px">
+        <input id="fn_l" type="number" step="0.5" placeholder="Unused leave days" style="width:140px">
+        <button class="p" onclick="guard(async()=>{await api('POST','/payroll/fnf',{emp_id:fn_e.value,exit_date:fn_d.value,worked_days:fn_w.value,unused_leave_days:fn_l.value});await render();msg('FnF settlement computed',true)})()">Calculate FnF</button>
+      </div>${tbl(['Employee', 'Exit Date', 'Prorated Pay', 'Leave Encashment', 'Loan Recovery', 'Net FnF'], fnfs.map((f) => [
+        `${esc(f.emp_name)} (${f.emp_code})`, f.exit_date, cur + f.data.proratedPay, cur + f.data.leaveEncashment, '-' + cur + f.data.loanRecovery, `<b>${cur}${f.data.netFnf}</b>`
+      ]))}</div>` : ''}`;
   },
 
   async tasks() {
-    const [projs, tasks, emps, rems] = await Promise.all([api('GET', '/projects'), api('GET', '/tasks'), api('GET', '/employees'), api('GET', '/reminders')]);
+    const [projs, tasks, emps, rems, tpls] = await Promise.all([api('GET', '/projects'), api('GET', '/tasks'), api('GET', '/employees'), api('GET', '/reminders'), api('GET', '/task-templates')]);
     $('#view').innerHTML = `<div class="cols">
       <div class="card"><h3>Projects</h3><div class="row">
         <input id="pn" placeholder="Project name"><input id="pc" placeholder="Client"><input id="pd" type="date">
         <button class="p" onclick="guard(async()=>{await api('POST','/projects',{name:pn.value,client_name:pc.value,target_date:pd.value});render()})()">Add</button>
       </div>${tbl(['Name', 'Client', 'Status', 'Target'], projs.map((p) => [esc(p.name), esc(p.client_name || '-'),
         `<select onchange="guard(async()=>{await api('PUT','/projects/${p.id}',{status:this.value})})()">${['Running', 'In Progress', 'Completed'].map((s) => `<option ${p.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>`, p.target_date || '-']))}</div>
-      <div class="card"><h3>Reminders & Follow-ups</h3><div class="row">
-        <input id="rmt" placeholder="Reminder title"><input id="rmd" type="date">
-        <button class="p" onclick="guard(async()=>{await api('POST','/reminders',{title:rmt.value,due_at:rmd.value});render()})()">Add</button>
-      </div>${tbl(['Title', 'Due', 'Status', ''], rems.map((r) => [esc(r.title), r.due_at, badge(r.status, r.status === 'Completed' ? 'ok' : 'warn'),
-        r.status !== 'Completed' ? `<button class="s" onclick="guard(async()=>{await api('PUT','/reminders/${r.id}',{status:'Completed'});render()})()">Done</button>` : '']))}</div>
+      <div class="card"><h3>Task Templates & Reminders</h3>
+        ${MGR() ? `<div class="row"><input id="tpln" placeholder="Template name"><input id="tpli" placeholder="Tasks (comma-separated)" style="flex:1">
+        <button class="p" onclick="guard(async()=>{await api('POST','/task-templates',{name:tpln.value,tasks:tpli.value.split(',').map(x=>x.trim()).filter(Boolean)});render()})()">Save Template</button></div>` : ''}
+        ${tpls.length ? tbl(['Template', 'Steps', ''], tpls.map((t) => [`<b>${esc(t.name)}</b>`, t.tasks.length + ' tasks', `<button class="s" onclick="guard(async()=>{const r=await api('POST','/task-templates/${t.id}/apply',{});await render();msg('Created '+r.created+' tasks from template',true)})()">1-Click Apply</button>`])) : ''}
+        <div class="row" style="margin-top:10px"><input id="rmt" placeholder="Reminder title"><input id="rmd" type="date">
+        <button class="s" onclick="guard(async()=>{await api('POST','/reminders',{title:rmt.value,due_at:rmd.value});render()})()">+ Reminder</button></div>
+        ${tbl(['Reminder', 'Due', 'Status', ''], rems.map((r) => [esc(r.title), r.due_at, badge(r.status, r.status === 'Completed' ? 'ok' : 'warn'),
+          r.status !== 'Completed' ? `<button class="s" onclick="guard(async()=>{await api('PUT','/reminders/${r.id}',{status:'Completed'});render()})()">Done</button>` : '']))}
+      </div>
     </div>
     <div class="card"><h3>Tasks & Dependencies</h3><div class="row">
       <input id="tt" placeholder="Task title">
@@ -441,6 +470,54 @@ const views = {
       <div class="card"><h3>Company Policy Library</h3>
         ${HR() ? `<div class="row"><input id="plt" placeholder="Policy title"><input id="plc" placeholder="Category (HR/IT/Safety)"><input id="plb" placeholder="Summary / URL" style="flex:1"><button class="p" onclick="guard(async()=>{await api('POST','/policies',{title:plt.value,category:plc.value,content:plb.value});render()})()">Add</button></div>` : ''}
         ${tbl(['Title', 'Category', 'Content'], pols.map((p) => [`<b>${esc(p.title)}</b>`, badge(p.category, 'info'), esc(p.content)]))}
+      </div>
+    </div>`;
+  },
+
+  async lms() {
+    const [courses, enrolls] = await Promise.all([api('GET', '/courses'), api('GET', '/courses/enrollments')]);
+    $('#view').innerHTML = (HR() ? `<div class="card"><h3>Create LMS Training Course & Quiz</h3><div class="row">
+      <input id="lct" placeholder="Course title"><input id="lcc" placeholder="Category (Onboarding/SOP)">
+      <input id="lcq" placeholder="Quiz question (optional)"><input id="lca" placeholder="Expected answer"></div>
+      <textarea id="lcb" placeholder="Course material / SOP content..."></textarea>
+      <button class="p" style="margin-top:8px" onclick="guard(async()=>{await api('POST','/courses',{title:lct.value,category:lcc.value,content:lcb.value,quiz_question:lcq.value,quiz_answer:lca.value});render()})()">Publish Course</button></div>` : '') +
+      `<div class="card"><h3>Courses & Self-Paced Learning</h3>${courses.map((c) => {
+        const en = c.my_enrollment;
+        return `<div style="border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:10px">
+          <div class="row" style="justify-content:space-between;margin-bottom:6px"><b>${esc(c.title)} ${badge(c.category, 'info')}</b>
+          ${en ? badge('Completed · Cert ' + en.cert_serial, 'ok') : badge('Not Completed', 'warn')}</div>
+          <p style="font-size:13px;margin:4px 0 10px">${esc(c.content)}</p>
+          ${en ? `<button class="s" onclick="openCertModal('${esc(c.title).replace(/'/g, '')}','${esc(en.cert_serial)}','${esc(en.completed_at || '')}')">View Certificate</button>`
+            : `<div class="row" style="margin:0">${c.quiz_question ? `<input id="qa_${c.id}" placeholder="Quiz: ${esc(c.quiz_question)}" style="flex:1">` : ''}
+              <button class="p" onclick="guard(async()=>{const a=document.getElementById('qa_${c.id}')?.value||'';const r=await api('POST','/courses/${c.id}/complete',{answer:a});await render();msg('Course completed! Certificate: '+r.cert_serial,true)})()">Complete & Issue Certificate</button></div>`}
+        </div>`;
+      }).join('') || '<p style="color:var(--muted);font-size:13px">No courses published yet.</p>'}</div>
+      <div class="card"><h3>Completion Certificates Log</h3>${tbl(['Employee', 'Course', 'Status', 'Certificate Serial'], enrolls.map((e) => [esc(e.emp_name), esc(e.course_title), badge(e.status, 'ok'), `<code>${esc(e.cert_serial)}</code>`]))}</div>`;
+  },
+
+  async esign() {
+    const [docs, vault, emps] = await Promise.all([api('GET', '/esign'), api('GET', '/vault'), HR() ? api('GET', '/employees') : Promise.resolve([])]);
+    $('#view').innerHTML = `<div class="cols">
+      <div class="card"><h3>E-Sign Requests & Digital Signatures</h3>
+        ${HR() ? `<div class="row"><select id="ese">${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+        <input id="est" placeholder="Document title (e.g. NDA / Offer Letter)" style="flex:1"></div>
+        <textarea id="esb" placeholder="Document terms to sign..."></textarea>
+        <button class="p" style="margin:8px 0 12px" onclick="guard(async()=>{await api('POST','/esign',{emp_id:ese.value,title:est.value,body:esb.value});render()})()">Send for E-Sign</button>` : ''}
+        ${tbl(['Document', 'Recipient', 'Status', 'Action'], docs.map((d) => [
+          `<b>${esc(d.title)}</b><br><small style="color:var(--muted)">${esc(d.body.slice(0, 70))}</small>`, esc(d.emp_name),
+          d.status === 'Signed' ? badge('Signed by ' + d.signed_by_name, 'ok') : badge('Pending', 'warn'),
+          d.status === 'Pending' && d.emp_id === ME.employee.id
+            ? `<button class="p" onclick="const n=prompt('Type your full legal name to digitally sign ${esc(d.title)}:');if(n)guard(async()=>{await api('POST','/esign/${d.id}/sign',{signature_name:n});await render();msg('Document signed & logged',true)})()">Sign Now</button>` : (d.signed_at ? d.signed_at.slice(0, 10) : '-')
+        ]))}
+      </div>
+      <div class="card"><h3>Secure Document Vault</h3>
+        ${HR() ? `<div class="row"><input id="vf" placeholder="Folder (HR/Legal/IT)" value="HR"><input id="vt" placeholder="Title"><input id="vtag" placeholder="Tags"><select id="vv"><option value="all">All Staff</option><option value="hr">HR Only</option></select></div>
+        <textarea id="vc" placeholder="Document link, SOP, or secure note..."></textarea>
+        <button class="p" style="margin:8px 0 12px" onclick="guard(async()=>{await api('POST','/vault',{folder:vf.value,title:vt.value,tags:vtag.value,visibility:vv.value,content:vc.value});render()})()">Store in Vault</button>` : ''}
+        ${tbl(['Folder', 'Item', 'Access', ''], vault.map((v) => [
+          badge(v.folder, 'info'), `<b>${esc(v.title)}</b><br><small style="color:var(--muted)">${esc(v.content)}</small>`, badge(v.visibility, v.visibility === 'hr' ? 'warn' : 'ok'),
+          HR() ? `<button class="d" onclick="guard(async()=>{await api('DELETE','/vault/${v.id}');render()})()">Delete</button>` : ''
+        ]))}
       </div>
     </div>`;
   },
@@ -582,6 +659,17 @@ async function importLeadsCsv(file) {
   const rows = lines.slice(1).map((cols) => Object.fromEntries(hdr.map((h, i) => [h, cols[i] || ''])));
   const r = await api('POST', '/leads/import', { rows });
   await render(); msg(`Imported ${r.imported} leads from CSV`, true);
+}
+
+function openCertModal(courseTitle, serial, completedAt) {
+  openModal(`<div class="no-print row"><button class="p" onclick="window.print()">Print / Save PDF</button><button class="s" onclick="closeModal()">Close</button></div>
+    <div style="border:3px double var(--accent);padding:26px;border-radius:12px;text-align:center;margin-top:8px">
+      <div class="pill" style="margin-bottom:10px"><span class="dot"></span>Konnect HRM Learning Certificate</div>
+      <h2 style="margin:6px 0">Certificate of Completion</h2>
+      <p>This certifies that <b>${esc(ME.employee?.name)}</b> has successfully completed</p>
+      <h3 style="color:var(--accent)">${esc(courseTitle)}</h3>
+      <p style="font-size:12px;color:var(--muted)">Organization: ${esc(ME.org.name)} · Date: ${esc((completedAt || '').slice(0, 10))} · Serial: <b>${esc(serial)}</b></p>
+    </div>`);
 }
 
 function openLetterModal(emp) {

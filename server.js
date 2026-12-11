@@ -63,6 +63,15 @@ CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, org_id INTEGER, emp_
 CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, amount REAL, emi_months INTEGER DEFAULT 6, monthly_emi REAL, remaining REAL, status TEXT DEFAULT 'active', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS concerns(id INTEGER PRIMARY KEY, org_id INTEGER, reporter_emp_id INTEGER, anonymous INTEGER DEFAULT 1, category TEXT DEFAULT 'Workplace', details TEXT, status TEXT DEFAULT 'Open', resolution_note TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY, org_id INTEGER, name TEXT, key_prefix TEXT, key_hash TEXT UNIQUE, active INTEGER DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+
+CREATE TABLE IF NOT EXISTS shifts(id INTEGER PRIMARY KEY, org_id INTEGER, name TEXT, start_time TEXT, end_time TEXT, days TEXT DEFAULT 'Mon-Fri', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS roster(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, shift_id INTEGER, week_start TEXT, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS courses(id INTEGER PRIMARY KEY, org_id INTEGER, title TEXT, category TEXT DEFAULT 'Onboarding', content TEXT, quiz_question TEXT DEFAULT '', quiz_answer TEXT DEFAULT '', pass_marks INTEGER DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS course_enrollments(id INTEGER PRIMARY KEY, org_id INTEGER, course_id INTEGER, emp_id INTEGER, status TEXT DEFAULT 'Assigned', score INTEGER DEFAULT 0, cert_serial TEXT DEFAULT '', completed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(course_id, emp_id));
+CREATE TABLE IF NOT EXISTS esign_docs(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, title TEXT, body TEXT, status TEXT DEFAULT 'Pending', signed_by_name TEXT DEFAULT '', signed_at TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS vault_items(id INTEGER PRIMARY KEY, org_id INTEGER, folder TEXT DEFAULT 'General', title TEXT, tags TEXT DEFAULT '', content TEXT, visibility TEXT DEFAULT 'all', created_by TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS task_templates(id INTEGER PRIMARY KEY, org_id INTEGER, name TEXT, tasks_json TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS fnf_settlements(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, exit_date TEXT, worked_days INTEGER, unused_leave_days REAL, data TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 `);
 
 // Safe migrations for existing production DBs
@@ -883,6 +892,142 @@ route('GET', '/api/v1/directory', false, ({ req }) => {
   const row = one('SELECT org_id FROM api_keys WHERE key_hash=? AND active=1', sha256(String(key)));
   if (!row) throw new HttpErr(401, 'invalid or revoked API key');
   return { org_id: row.org_id, employees: q("SELECT code,name,email,department,designation,doj,status FROM employees WHERE org_id=? AND status='active'", row.org_id) };
+});
+
+// --- Shifts & Roster ---
+route('GET', '/api/shifts', true, ({ u }) => q('SELECT * FROM shifts WHERE org_id=? ORDER BY id DESC', u.org));
+route('POST', '/api/shifts', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden'); need(body.name && body.start_time && body.end_time, 'name, start_time, end_time required');
+  const id = run('INSERT INTO shifts(org_id,name,start_time,end_time,days) VALUES(?,?,?,?,?)', u.org, body.name, body.start_time, body.end_time, body.days || 'Mon-Fri').lastInsertRowid;
+  audit(u, 'shift.create', body.name, 'attendance');
+  return { id: Number(id) };
+});
+route('GET', '/api/roster', true, ({ u }) => q(`
+  SELECT r.*, e.name emp_name, e.code emp_code, s.name shift_name, s.start_time, s.end_time
+  FROM roster r JOIN employees e ON e.id=r.emp_id JOIN shifts s ON s.id=r.shift_id
+  WHERE r.org_id=? ORDER BY r.week_start DESC, r.id DESC`, u.org));
+route('POST', '/api/roster', true, ({ u, body }) => {
+  need(isHR(u) || u.role === 'manager', 'forbidden');
+  need(body.emp_id && body.shift_id && validDate(body.week_start), 'emp_id, shift_id, valid week_start required');
+  const id = run('INSERT INTO roster(org_id,emp_id,shift_id,week_start,notes) VALUES(?,?,?,?,?)', u.org, body.emp_id, body.shift_id, body.week_start, body.notes || '').lastInsertRowid;
+  return { id: Number(id) };
+});
+
+// --- Learning / LMS (Courses, Auto-Scored Quiz & Verifiable Certificates) ---
+route('GET', '/api/courses', true, ({ u }) => {
+  const cs = q('SELECT * FROM courses WHERE org_id=? ORDER BY id DESC', u.org);
+  const my = q('SELECT * FROM course_enrollments WHERE org_id=? AND emp_id=?', u.org, u.emp);
+  const byC = Object.fromEntries(my.map((e) => [e.course_id, e]));
+  return cs.map((c) => ({ ...c, my_enrollment: byC[c.id] || null }));
+});
+route('POST', '/api/courses', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden'); need(body.title && body.content, 'title and content required');
+  const id = run('INSERT INTO courses(org_id,title,category,content,quiz_question,quiz_answer) VALUES(?,?,?,?,?,?)',
+    u.org, body.title, body.category || 'Onboarding', body.content, body.quiz_question || '', body.quiz_answer || '').lastInsertRowid;
+  audit(u, 'course.create', body.title, 'lms');
+  return { id: Number(id) };
+});
+route('POST', '/api/courses/:id/complete', true, ({ u, params, body }) => {
+  const c = one('SELECT * FROM courses WHERE id=? AND org_id=?', params.id, u.org); if (!c) throw new HttpErr(404, 'course not found');
+  let passed = true;
+  if (c.quiz_answer && c.quiz_answer.trim()) {
+    passed = String(body.answer || '').trim().toLowerCase() === c.quiz_answer.trim().toLowerCase();
+  }
+  need(passed, 'quiz answer incorrect — please review course material and retry');
+  const serial = 'KH-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+  run(`INSERT INTO course_enrollments(org_id,course_id,emp_id,status,score,cert_serial,completed_at) VALUES(?,?,?,'Completed',100,?,CURRENT_TIMESTAMP)
+    ON CONFLICT(course_id,emp_id) DO UPDATE SET status='Completed', score=100, cert_serial=excluded.cert_serial, completed_at=CURRENT_TIMESTAMP`,
+    u.org, c.id, u.emp, serial);
+  audit(u, 'course.complete', `${c.title} (${serial})`, 'lms');
+  return { ok: true, cert_serial: serial };
+});
+route('GET', '/api/courses/enrollments', true, ({ u }) => isHR(u)
+  ? q('SELECT ce.*, c.title course_title, e.name emp_name FROM course_enrollments ce JOIN courses c ON c.id=ce.course_id JOIN employees e ON e.id=ce.emp_id WHERE ce.org_id=? ORDER BY ce.id DESC', u.org)
+  : q('SELECT ce.*, c.title course_title, e.name emp_name FROM course_enrollments ce JOIN courses c ON c.id=ce.course_id JOIN employees e ON e.id=ce.emp_id WHERE ce.org_id=? AND ce.emp_id=? ORDER BY ce.id DESC', u.org, u.emp));
+
+// --- E-Sign (Document Templates & Digital Signing with Audit Trail) ---
+route('GET', '/api/esign', true, ({ u }) => {
+  const base = 'SELECT d.*, e.name emp_name, e.code emp_code FROM esign_docs d JOIN employees e ON e.id=d.emp_id WHERE d.org_id=?';
+  return isHR(u) ? q(base + ' ORDER BY d.id DESC', u.org) : q(base + ' AND d.emp_id=? ORDER BY d.id DESC', u.org, u.emp);
+});
+route('POST', '/api/esign', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden'); need(body.emp_id && body.title && body.body, 'emp_id, title, body required');
+  const emp = one('SELECT id FROM employees WHERE id=? AND org_id=?', body.emp_id, u.org); need(emp, 'employee not found');
+  const id = run('INSERT INTO esign_docs(org_id,emp_id,title,body) VALUES(?,?,?,?)', u.org, emp.id, body.title, body.body).lastInsertRowid;
+  audit(u, 'esign.send', body.title, 'esign');
+  return { id: Number(id) };
+});
+route('POST', '/api/esign/:id/sign', true, ({ u, params, body }) => {
+  const d = one('SELECT * FROM esign_docs WHERE id=? AND org_id=?', params.id, u.org); if (!d) throw new HttpErr(404, 'not found');
+  need(d.emp_id === u.emp, 'only the assigned recipient can sign');
+  need(d.status === 'Pending', 'already signed');
+  need(body.signature_name && body.signature_name.trim().length >= 2, 'typed signature name required');
+  run("UPDATE esign_docs SET status='Signed', signed_by_name=?, signed_at=CURRENT_TIMESTAMP WHERE id=?", body.signature_name.trim(), d.id);
+  audit(u, 'esign.signed', `${d.title} by ${body.signature_name.trim()}`, 'esign');
+  return { ok: true };
+});
+
+// --- Secure Document Vault ---
+route('GET', '/api/vault', true, ({ u }) => isHR(u)
+  ? q('SELECT * FROM vault_items WHERE org_id=? ORDER BY id DESC', u.org)
+  : q("SELECT * FROM vault_items WHERE org_id=? AND visibility='all' ORDER BY id DESC", u.org));
+route('POST', '/api/vault', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden'); need(body.title && body.content, 'title and content required');
+  const emp = one('SELECT name FROM employees WHERE id=?', u.emp);
+  const id = run('INSERT INTO vault_items(org_id,folder,title,tags,content,visibility,created_by) VALUES(?,?,?,?,?,?,?)',
+    u.org, body.folder || 'General', body.title, body.tags || '', body.content, body.visibility === 'hr' ? 'hr' : 'all', emp?.name || 'Admin').lastInsertRowid;
+  audit(u, 'vault.add', `${body.folder || 'General'}/${body.title}`, 'vault');
+  return { id: Number(id) };
+});
+route('DELETE', '/api/vault/:id', true, ({ u, params }) => {
+  need(isHR(u), 'forbidden');
+  run('DELETE FROM vault_items WHERE id=? AND org_id=?', params.id, u.org);
+  return { ok: true };
+});
+
+// --- Task Templates (1-Click Apply) ---
+route('GET', '/api/task-templates', true, ({ u }) => q('SELECT * FROM task_templates WHERE org_id=? ORDER BY id DESC', u.org).map((t) => ({ ...t, tasks: JSON.parse(t.tasks_json || '[]') })));
+route('POST', '/api/task-templates', true, ({ u, body }) => {
+  need(isHR(u) || u.role === 'manager', 'forbidden');
+  need(body.name && Array.isArray(body.tasks) && body.tasks.length > 0, 'name and non-empty tasks array required');
+  const id = run('INSERT INTO task_templates(org_id,name,tasks_json) VALUES(?,?,?)', u.org, body.name, JSON.stringify(body.tasks)).lastInsertRowid;
+  return { id: Number(id) };
+});
+route('POST', '/api/task-templates/:id/apply', true, ({ u, params, body }) => {
+  const tpl = one('SELECT * FROM task_templates WHERE id=? AND org_id=?', params.id, u.org); if (!tpl) throw new HttpErr(404, 'template not found');
+  const items = JSON.parse(tpl.tasks_json || '[]');
+  let created = 0;
+  for (const title of items) {
+    run('INSERT INTO tasks(org_id,project_id,title,assignee_id,priority,status,created_by) VALUES(?,?,?,?,?,?,?)',
+      u.org, body.project_id || null, String(title), body.assignee_id || u.emp, 'Medium', 'Todo', u.uid);
+    created++;
+  }
+  return { created };
+});
+
+// --- Full & Final (FnF) Settlement & Leave Encashment ---
+route('GET', '/api/payroll/fnf', true, ({ u }) => {
+  need(isHR(u), 'forbidden');
+  return q('SELECT f.*, e.name emp_name, e.code emp_code FROM fnf_settlements f JOIN employees e ON e.id=f.emp_id WHERE f.org_id=? ORDER BY f.id DESC', u.org)
+    .map((r) => ({ ...r, data: JSON.parse(r.data) }));
+});
+route('POST', '/api/payroll/fnf', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden');
+  const emp = one('SELECT * FROM employees WHERE id=? AND org_id=?', body.emp_id, u.org); need(emp, 'employee not found');
+  need(validDate(body.exit_date), 'valid exit_date required');
+  const workedDays = Math.max(0, Math.min(31, Number(body.worked_days || 0)));
+  const unusedLeaves = Math.max(0, Number(body.unused_leave_days || 0));
+  const dailyRate = (emp.annual_ctc / 12) / 30;
+  const proratedPay = Math.round(dailyRate * workedDays * 100) / 100;
+  const leaveEncashment = Math.round(dailyRate * unusedLeaves * 100) / 100;
+  const loanRecovery = Math.round(one("SELECT COALESCE(SUM(remaining),0) r FROM loans WHERE org_id=? AND emp_id=? AND status='active'", u.org, emp.id).r * 100) / 100;
+  const netFnf = Math.round((proratedPay + leaveEncashment - loanRecovery) * 100) / 100;
+  const data = { proratedPay, leaveEncashment, loanRecovery, netFnf, annual_ctc: emp.annual_ctc };
+  const id = run('INSERT INTO fnf_settlements(org_id,emp_id,exit_date,worked_days,unused_leave_days,data) VALUES(?,?,?,?,?,?)',
+    u.org, emp.id, body.exit_date, workedDays, unusedLeaves, JSON.stringify(data)).lastInsertRowid;
+  if (body.mark_inactive) run("UPDATE employees SET status='exited' WHERE id=? AND org_id=?", emp.id, u.org);
+  audit(u, 'payroll.fnf', `${emp.code} net=${netFnf}`, 'payroll');
+  return { id: Number(id), data };
 });
 
 // ---------- server ----------
