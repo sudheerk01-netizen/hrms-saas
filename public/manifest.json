@@ -1,1 +1,9 @@
-{"name":"HRMS Cloud","short_name":"HRMS","start_url":"/","display":"standalone","background_color":"#f3f4f6","theme_color":"#2563eb","icons":[]}
+{
+  "name": "Konnect HRM",
+  "short_name": "Konnect",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f7fb",
+  "theme_color": "#4f46e5",
+  "icons": []
+}

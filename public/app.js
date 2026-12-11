@@ -1,8 +1,34 @@
 const $ = (s) => document.querySelector(s);
 let T = localStorage.t || null, ME = null, TAB = 'dashboard', ACTIVE_CH = null;
+if (localStorage.theme === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+function toggleTheme() {
+  const dark = document.documentElement.getAttribute('data-theme') === 'dark';
+  document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+  localStorage.theme = dark ? 'light' : 'dark';
+  render();
+}
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const HR = () => ME && ['org_admin', 'hr'].includes(ME.role);
 const MGR = () => ME && ['org_admin', 'hr', 'manager'].includes(ME.role);
+const LOGO_SVG = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4v16"/><path d="M19 4l-9 8 9 8"/><circle cx="19" cy="12" r="2.2" fill="#fbbf24" stroke="none"/></svg>`;
+const ICONS = {
+  dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>',
+  attendance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>',
+  leaves: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+  chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>',
+  employees: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  onboarding: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><path d="M20 8v6M23 11h-6"/></svg>',
+  recruitment: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/></svg>',
+  performance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+  compliance: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  analytics: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>',
+  tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+  daily: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8"/></svg>',
+  payroll: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>',
+  crm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
+  support: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3M12 17h.01"/></svg>',
+};
 
 async function api(m, p, b) {
   const headers = { 'Content-Type': 'application/json' };
@@ -31,11 +57,12 @@ const badge = (txt, cls = '') => `<span class="badge ${cls}">${esc(txt)}</span>`
 async function careerView(orgId) {
   try {
     const org = await api('GET', '/public/org/' + orgId);
-    $('#app').innerHTML = `<div class="card auth"><h2>Careers at ${esc(org.name)}</h2><div id="msg" class="msg"></div>
+    $('#app').innerHTML = `<div class="auth-pane" style="min-height:100vh"><div class="auth-card"><div class="pill" style="margin-bottom:12px"><span class="dot"></span>Konnect HRM Careers</div>
+      <h2>Careers at ${esc(org.name)}</h2><div id="msg" class="msg"></div>
       <input id="cn" placeholder="Full name"><input id="ce" placeholder="Email"><input id="cp" placeholder="Phone">
       <input id="cr" placeholder="Role applying for"><input id="cu" placeholder="Resume / LinkedIn URL">
       <textarea id="cno" placeholder="Short note"></textarea><br><br>
-      <button class="p" onclick="guard(submitApplication)(${org.id})">Submit Application</button></div>`;
+      <button class="p" style="width:100%" onclick="guard(submitApplication)(${org.id})">Submit Application</button></div></div>`;
   } catch (e) { $('#app').innerHTML = `<div class="card auth"><h3>${esc(e.message)}</h3></div>`; }
 }
 async function submitApplication(orgId) {
@@ -50,13 +77,34 @@ async function authForm(kind) {
   T = r.token; localStorage.t = T; render();
 }
 function authView(signup) {
-  $('#app').innerHTML = `<div class="card auth"><h2>HRMS Cloud</h2>
-    <p style="color:var(--muted);font-size:13px;margin-top:-6px">Workforce, Attendance, Payroll, Tasks, Chat & CRM</p>
-    <div id="msg" class="msg"></div>
-    ${signup ? '<input name="company" placeholder="Company name"><input name="name" placeholder="Your full name">' : ''}
-    <input name="email" placeholder="Work email"><input name="password" type="password" placeholder="Password (8+ chars)">
-    <button class="p" style="width:100%" onclick="guard(authForm)('${signup ? 'signup' : 'login'}')">${signup ? 'Create Free Workspace' : 'Sign In'}</button>
-    <p style="font-size:13px;text-align:center"><a href="#" onclick="authView(${!signup});return false">${signup ? 'Already have an account? Sign in' : 'New company? Create workspace'}</a></p></div>`;
+  $('#app').innerHTML = `<div class="auth-split">
+    <div class="auth-hero">
+      <div style="display:flex;align-items:center;gap:10px;font-weight:800;font-size:20px">
+        <div class="logo-mark" style="width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#6366f1,#f59e0b);display:flex;align-items:center;justify-content:center">${LOGO_SVG}</div>
+        Konnect HRM
+      </div>
+      <div>
+        <div class="pill" style="background:rgba(255,255,255,.14);color:#fde68a"><span class="dot"></span>All-in-One People & Operations Cloud</div>
+        <h1>One connected workspace for people, payroll & delivery.</h1>
+        <p>Unify face & geofenced attendance, dual-mode payroll, 6-stage onboarding, OKRs, team chat, projects, and CRM in a single multi-tenant platform.</p>
+        <div class="auth-chips"><span>Face + GPS Attendance</span><span>Dual-Mode Payroll</span><span>OKRs & Kudos</span><span>Bradford Analytics</span><span>CRM Pipeline</span><span>Multi-Country</span></div>
+      </div>
+      <div style="font-size:12px;color:#a5b4fc">© ${new Date().getFullYear()} Konnect HRM · Built for growing teams</div>
+    </div>
+    <div class="auth-pane">
+      <div class="auth-card auth">
+        <h2>${signup ? 'Create your Konnect HRM workspace' : 'Welcome back to Konnect HRM'}</h2>
+        <p style="color:var(--muted);font-size:13px;margin:0 0 18px">${signup ? 'Set up your organization in seconds.' : 'Sign in to access your team workspace.'}</p>
+        <div id="msg" class="msg"></div>
+        ${signup ? '<input name="company" placeholder="Company name"><input name="name" placeholder="Your full name">' : ''}
+        <input name="email" placeholder="Work email"><input name="password" type="password" placeholder="Password (8+ chars)">
+        <button class="p" style="width:100%;padding:11px" onclick="guard(authForm)('${signup ? 'signup' : 'login'}')">${signup ? 'Create Workspace' : 'Sign In'}</button>
+        <p style="font-size:13px;text-align:center;margin-top:16px;color:var(--muted)">
+          <a href="#" style="color:var(--accent);font-weight:600;text-decoration:none" onclick="authView(${!signup});return false">${signup ? 'Already have an account? Sign in' : 'New company? Create a workspace'}</a>
+        </p>
+      </div>
+    </div>
+  </div>`;
 }
 
 // Camera Selfie Capture helper
@@ -105,18 +153,24 @@ async function render() {
   if (!T) return authView(false);
   try { ME = await api('GET', '/me'); } catch { return authView(false); }
   const navHtml = NAV.map((g) => {
-    const btns = g.items.filter((i) => !i[2] || i[2]()).map(([id, lbl]) => `<button class="${TAB === id ? 'on' : ''}" onclick="TAB='${id}';render()">${lbl}</button>`).join('');
+    const btns = g.items.filter((i) => !i[2] || i[2]()).map(([id, lbl]) => `<button class="nav-btn ${TAB === id ? 'on' : ''}" onclick="TAB='${id}';render()">${ICONS[id] || ''}<span>${lbl}</span></button>`).join('');
     return btns ? `<div class="grp">${g.grp}</div>${btns}` : '';
   }).join('');
+  const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
   $('#app').innerHTML = `<div class="shell">
     <aside id="side">
-      <div class="brand">${esc(ME.org.name)}<small>${esc(ME.org.plan)} · ${esc(ME.role)}</small></div>
+      <div class="brand"><div class="logo-mark">${LOGO_SVG}</div><div>Konnect HRM<small>${esc(ME.org.name)} · ${esc(ME.org.plan)}</small></div></div>
       ${navHtml}
-      <div class="foot"><div>${esc(ME.employee?.name)}</div><button onclick="logout()" style="padding:6px 0;color:#f87171">Logout</button></div>
+      <div class="foot"><div class="user-meta"><b>${esc(ME.employee?.name)}</b><span>${esc(ME.role)}</span></div><button onclick="logout()">Sign out</button></div>
     </aside>
     <div class="main">
-      <div class="topbar"><div class="row" style="margin:0"><button class="mob-btn" onclick="$('#side').classList.toggle('open')">☰</button><h1>${esc(TAB)}</h1></div>
-      <div style="font-size:12px;color:var(--muted)">Shift: ${esc(ME.org.shift_start)}–${esc(ME.org.shift_end)} (${esc(ME.org.work_pattern)})</div></div>
+      <div class="topbar">
+        <div class="row" style="margin:0"><button class="mob-btn" onclick="$('#side').classList.toggle('open')">☰</button><h1>${esc(TAB)}</h1></div>
+        <div class="topbar-right">
+          <span class="pill"><span class="dot"></span>Shift ${esc(ME.org.shift_start)}–${esc(ME.org.shift_end)}</span>
+          <button class="theme-btn" onclick="toggleTheme()">${isDark ? '☀ Light' : '☾ Dark'}</button>
+        </div>
+      </div>
       <div class="content"><div id="msg" class="msg"></div><div id="view"></div></div>
     </div>
   </div>`;
@@ -145,15 +199,19 @@ function showPayslipModal(p) {
 const views = {
   async dashboard() {
     const d = await api('GET', '/dashboard');
+    const cur = ME.org.currency || '₹';
+    const maxDept = Math.max(1, ...d.byDepartment.map((x) => x.count));
+    const deptBars = d.byDepartment.length
+      ? d.byDepartment.map((x) => `<div class="bar-row"><div class="bar-hdr"><span>${esc(x.department || 'Unassigned')}</span><span>${x.count}</span></div><div class="bar-track"><div class="bar-fill" style="width:${Math.round((x.count / maxDept) * 100)}%"></div></div></div>`).join('')
+      : '<p style="color:var(--muted);font-size:13px">No departments yet.</p>';
     $('#view').innerHTML = `<div class="grid">
-      ${[['Active Employees', d.totalEmployees], ['Present Today', d.presentToday], ['Late Today', d.lateToday], ['Pending Leaves', d.pendingLeaves], ['Open Tasks', d.openTasks], ['Active Leads', d.activeLeads], ['Monthly CTC (₹)', d.monthlyCtc]]
+      ${[['Active Employees', d.totalEmployees], ['Present Today', d.presentToday], ['Late Today', d.lateToday], ['Pending Leaves', d.pendingLeaves], ['Open Tasks', d.openTasks], ['Active Leads', d.activeLeads], [`Monthly CTC (${cur.trim()})`, cur + d.monthlyCtc]]
         .map(([k, v]) => `<div class="stat-card"><div class="lbl">${k}</div><div class="val">${esc(v)}</div></div>`).join('')}
     </div>
     <div class="cols">
       <div class="card"><h3>Company Announcements</h3>${d.announcements.length ? d.announcements.map((a) => `<div style="margin-bottom:10px;border-bottom:1px solid var(--border);padding-bottom:8px"><b>${esc(a.title)}</b> <small style="color:var(--muted)">by ${esc(a.author_name)}</small><div style="font-size:13px">${esc(a.body)}</div></div>`).join('') : '<p style="color:var(--muted);font-size:13px">No announcements yet.</p>'}</div>
-      <div class="card"><h3>Upcoming Holidays & Departments</h3>
-        ${tbl(['Date', 'Holiday'], d.upcomingHolidays.map((h) => [h.day, esc(h.name)]))}
-        <div style="margin-top:12px">${tbl(['Department', 'Headcount'], d.byDepartment.map((x) => [esc(x.department || 'Unassigned'), x.count]))}</div>
+      <div class="card"><h3>Department Headcount</h3>${deptBars}
+        <h3 style="margin-top:16px">Upcoming Holidays</h3>${tbl(['Date', 'Holiday'], d.upcomingHolidays.map((h) => [h.day, esc(h.name)]))}
       </div>
     </div>`;
   },
