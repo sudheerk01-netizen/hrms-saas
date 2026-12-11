@@ -78,16 +78,25 @@ async function captureSelfie(action) {
     stop(); guard(submitPunch)(action, data);
   };
 }
+function getCoords() {
+  return new Promise((res) => {
+    if (!navigator.geolocation) return res({});
+    navigator.geolocation.getCurrentPosition((p) => res({ lat: p.coords.latitude, lng: p.coords.longitude }), () => res({}), { timeout: 4000 });
+  });
+}
 async function submitPunch(action, selfie) {
-  const r = await api('POST', '/attendance/' + action, { selfie });
+  const geo = action === 'check-in' ? await getCoords() : {};
+  const r = await api('POST', '/attendance/' + action, { selfie, ...geo });
   await render();
-  msg(action === 'check-in' ? (r.is_late ? 'Checked in (marked Late based on shift start)' : 'Checked in on time') : 'Checked out successfully', true);
+  const geoTxt = r.in_geofence === true ? ` · Inside ${r.location_name}` : r.in_geofence === false ? ` · Outside ${r.location_name}` : '';
+  msg(action === 'check-in' ? ((r.is_late ? 'Checked in (Late)' : 'Checked in on time') + geoTxt) : 'Checked out successfully', true);
 }
 
-// Navigation structure (TrackHabit-inspired Overview + Work groups)
+// Navigation structure (Overview + People & HR + Work & Finance)
 const NAV = [
   { grp: 'Overview', items: [['dashboard', 'Dashboard'], ['attendance', 'Attendance'], ['leaves', 'Leaves'], ['chat', 'Chat & Notices']] },
-  { grp: 'Work', items: [['tasks', 'Projects & Tasks'], ['daily', 'Daily Work'], ['payroll', 'Payroll'], ['recruitment', 'Recruitment', () => MGR()], ['crm', 'CRM (Leads & Clients)'], ['employees', 'Employees', () => HR()], ['settings', 'Admin & Audit'], ['support', 'Support']] },
+  { grp: 'People & HR', items: [['employees', 'Employees', () => HR()], ['onboarding', 'Onboarding'], ['recruitment', 'Recruitment', () => MGR()], ['performance', 'Goals & Kudos'], ['compliance', 'Compliance & CPD'], ['analytics', 'Workforce Analytics', () => MGR()]] },
+  { grp: 'Work & Finance', items: [['tasks', 'Projects & Tasks'], ['daily', 'Daily Work'], ['payroll', 'Payroll & Expenses'], ['crm', 'CRM (Leads & Clients)'], ['settings', 'Admin & API'], ['support', 'Support & Concerns']] },
 ];
 
 async function render() {
@@ -150,19 +159,25 @@ const views = {
   },
 
   async attendance() {
-    const rows = await api('GET', '/attendance');
+    const [rows, locs] = await Promise.all([api('GET', '/attendance'), api('GET', '/locations')]);
     window._attRows = rows;
-    $('#view').innerHTML = `<div class="card"><h3>Face Attendance & Break Tracker</h3>
+    $('#view').innerHTML = `<div class="card"><h3>Face & Geofenced Attendance + Break Tracker</h3>
       <div class="row">
-        <button class="p" onclick="captureSelfie('check-in')">Check In (Face)</button>
+        <button class="p" onclick="captureSelfie('check-in')">Check In (Face + GPS)</button>
         <button class="s" onclick="guard(async()=>{await api('POST','/attendance/break-start');await render();msg('Break started',true)})()">Start Break</button>
         <button class="s" onclick="guard(async()=>{const r=await api('POST','/attendance/break-end');await render();msg('Break ended (+'+r.added_mins+'m)',true)})()">End Break</button>
         <button class="p" onclick="captureSelfie('check-out')">Check Out (Face)</button>
-        <button class="s" onclick="downloadCsv('attendance.csv',[['Employee','Day','Status','In','Out','Break(m)'],...window._attRows.map(x=>[x.name,x.day,x.status,x.check_in||'',x.check_out||'',x.break_mins||0])])">Export CSV</button>
+        <button class="s" onclick="downloadCsv('attendance.csv',[['Employee','Day','Status','In','Out','Break(m)','Geofence'],...window._attRows.map(x=>[x.name,x.day,x.status,x.check_in||'',x.check_out||'',x.break_mins||0,x.location_name||''])])">Export CSV</button>
       </div></div>
-      <div class="card"><h3>Attendance Sheet</h3>${tbl(['Employee', 'Day', 'Status', 'In', 'Out', 'Break', 'Net Hrs', 'Selfie'], rows.map((x) => {
+      ${HR() ? `<div class="card"><h3>Geofence Office / Job Sites</h3><div class="row">
+        <input id="gln" placeholder="Office / Site name"><input id="glat" type="number" step="any" placeholder="Latitude"><input id="glng" type="number" step="any" placeholder="Longitude"><input id="grad" type="number" value="250" placeholder="Radius (m)">
+        <button class="s" onclick="getCoords().then(c=>{if(c.lat){glat.value=c.lat.toFixed(6);glng.value=c.lng.toFixed(6)}else msg('GPS unavailable',false)})">Use My GPS</button>
+        <button class="p" onclick="guard(async()=>{await api('POST','/locations',{name:gln.value,lat:glat.value,lng:glng.value,radius_m:grad.value});render()})()">Add Site</button>
+      </div>${tbl(['Site', 'Lat, Lng', 'Radius', ''], locs.map((l) => [esc(l.name), `${l.lat}, ${l.lng}`, l.radius_m + 'm', `<button class="d" onclick="guard(async()=>{await api('DELETE','/locations/${l.id}');render()})()">Delete</button>`]))}</div>` : ''}
+      <div class="card"><h3>Attendance Sheet</h3>${tbl(['Employee', 'Day', 'Status', 'Geofence', 'In', 'Out', 'Break', 'Net Hrs', 'Selfie'], rows.map((x) => {
         const net = x.check_in && x.check_out ? Math.max(0, ((new Date(x.check_out) - new Date(x.check_in)) / 3600000) - (x.break_mins || 0) / 60).toFixed(2) + 'h' : '-';
-        return [esc(x.name), x.day, badge(x.is_late ? 'Late' : 'Present', x.is_late ? 'warn' : 'ok'),
+        const geoB = x.in_geofence === 1 ? badge(x.location_name || 'In Range', 'ok') : x.in_geofence === 0 ? badge('Outside ' + (x.location_name || ''), 'err') : '-';
+        return [esc(x.name), x.day, badge(x.is_late ? 'Late' : 'Present', x.is_late ? 'warn' : 'ok'), geoB,
           x.check_in ? new Date(x.check_in).toLocaleTimeString() : '', x.check_out ? new Date(x.check_out).toLocaleTimeString() : '',
           (x.break_mins || 0) + 'm', net, x.selfie_in ? `<img class="thumb" src="${x.selfie_in}" onclick="openModal('<img src=\\'${x.selfie_in}\\' style=\\'width:100%\\'>')">` : '-'];
       }))}</div>`;
@@ -194,20 +209,38 @@ const views = {
   },
 
   async payroll() {
-    const p = await api('GET', '/payslips'); window._slips = p;
+    const [p, exps, loans, emps] = await Promise.all([api('GET', '/payslips'), api('GET', '/expenses'), api('GET', '/loans'), HR() ? api('GET', '/employees') : Promise.resolve([])]);
+    window._slips = p; const cur = ME.org.currency || '₹';
     $('#view').innerHTML = (HR() ? `<div class="card"><h3>Dual-Mode Payroll Engine</h3><div class="row">
       <input id="pm" type="month" value="${new Date().toISOString().slice(0, 7)}">
       <select id="pmode"><option value="leave" ${ME.org.payroll_mode === 'leave' ? 'selected' : ''}>Leave-Based (LWP only)</option><option value="attendance" ${ME.org.payroll_mode === 'attendance' ? 'selected' : ''}>Attendance-Based (Punch sync)</option></select>
       <button class="p" onclick="guard(async()=>{const r=await api('POST','/payroll/run',{month:pm.value,mode:pmode.value});await render();msg('Processed '+r.processed+' payslips ('+r.mode+' mode)',true)})()">Run / Recalculate</button>
       <button class="s" onclick="guard(async()=>{await api('POST','/payroll/lock',{month:pm.value,locked:true});await render();msg('Month locked',true)})()">Finalize / Lock</button>
       <button class="s" onclick="guard(async()=>{await api('POST','/payroll/lock',{month:pm.value,locked:false});await render();msg('Month unlocked',true)})()">Unlock</button>
-    </div><small style="color:var(--muted)">Statutory toggles: PF=${ME.org.pf_enabled ? 'ON' : 'OFF'}, ESIC=${ME.org.esic_enabled ? 'ON' : 'OFF'} (change in Admin & Audit)</small></div>` : '') +
+    </div><small style="color:var(--muted)">Country: ${esc(ME.org.country || 'IN')} (${esc(cur)}) · PF=${ME.org.pf_enabled ? 'ON' : 'OFF'}, ESIC=${ME.org.esic_enabled ? 'ON' : 'OFF'}</small></div>` : '') +
       `<div class="card"><h3>Payslips</h3>${tbl(['Month', 'Employee', 'Mode', 'Gross', 'PF', 'ESIC', 'PT', 'Net', 'LOP', 'Status', ''], p.map((x, i) => [
-        x.month, esc(x.name), badge(x.data.mode || 'leave', 'info'), x.data.earnings.gross, x.data.deductions.employeePF, x.data.deductions.esic || 0,
-        x.data.deductions.professionalTax, `<b>₹${x.data.net}</b>`, x.data.lopDays,
+        x.month, esc(x.name), badge(x.data.mode || 'leave', 'info'), cur + x.data.earnings.gross, x.data.deductions.employeePF, x.data.deductions.esic || 0,
+        x.data.deductions.professionalTax, `<b>${cur}${x.data.net}</b>`, x.data.lopDays,
         (x.locked ? badge('Locked', 'ok') : badge('Draft', 'warn')) + (x.on_hold ? ' ' + badge('On-Hold', 'err') : ''),
         `<button class="s" onclick="showPayslipModal(window._slips[${i}])">Slip / Print</button>`
-      ]))}</div>`;
+      ]))}</div>
+      <div class="cols">
+        <div class="card"><h3>Expense Claims & Reimbursements</h3><div class="row">
+          <select id="exc"><option>Travel</option><option>Meals</option><option>Equipment</option><option>Internet</option><option>Other</option></select>
+          <input id="exa" type="number" placeholder="Amount (${esc(cur)})"><input id="exn" placeholder="Note">
+          <button class="p" onclick="guard(async()=>{await api('POST','/expenses',{category:exc.value,amount:exa.value,note:exn.value});render()})()">Claim</button>
+        </div>${tbl(['Employee', 'Category', 'Amount', 'Status', ''], exps.map((x) => [
+          esc(x.emp_name), esc(x.category), cur + x.amount, badge(x.status, x.status === 'approved' ? 'ok' : x.status === 'rejected' ? 'err' : 'warn'),
+          MGR() && x.status === 'pending' && x.emp_id !== ME.employee.id
+            ? `<button class="p" onclick="guard(async()=>{await api('POST','/expenses/${x.id}/decision',{decision:'approved'});render()})()">Approve</button> <button class="d" onclick="guard(async()=>{await api('POST','/expenses/${x.id}/decision',{decision:'rejected'});render()})()">Reject</button>` : ''
+        ]))}</div>
+        <div class="card"><h3>Loans & Salary Advances</h3>
+          ${HR() ? `<div class="row"><select id="lemp">${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+            <input id="lamt" type="number" placeholder="Amount"><input id="lmos" type="number" value="6" placeholder="Months">
+            <button class="p" onclick="guard(async()=>{await api('POST','/loans',{emp_id:lemp.value,amount:lamt.value,emi_months:lmos.value});render()})()">Issue</button></div>` : ''}
+          ${tbl(['Employee', 'Amount', 'EMI / Mo', 'Remaining', 'Status'], loans.map((l) => [esc(l.emp_name), cur + l.amount, cur + l.monthly_emi, cur + l.remaining, badge(l.status, 'info')]))}
+        </div>
+      </div>`;
   },
 
   async tasks() {
@@ -279,11 +312,91 @@ const views = {
       ${HR() ? `<div class="row"><input id="rn" placeholder="Candidate name"><input id="re" placeholder="Email"><input id="rp" placeholder="Phone"><input id="rr" placeholder="Role"><input id="ri" type="datetime-local">
       <button class="p" onclick="guard(async()=>{await api('POST','/candidates',{name:rn.value,email:re.value,phone:rp.value,role_applied:rr.value,interview_at:ri.value});render()})()">Add Candidate</button></div>` : ''}
     </div>
-    <div class="card"><h3>Candidate Pipeline</h3>${tbl(['Name', 'Email', 'Role', 'Interview', 'Status', 'Notes'], cands.map((c) => [
+    <div class="card"><h3>Candidate Pipeline</h3>${tbl(['Name', 'Email', 'Role', 'Interview', 'Status', 'Action'], cands.map((c) => [
       esc(c.name), esc(c.email), esc(c.role_applied || '-'), esc(c.interview_at || '-'),
       HR() ? `<select onchange="guard(async()=>{await api('PUT','/candidates/${c.id}',{status:this.value});msg('Status updated',true)})()">${['Applied', 'Interview Scheduled', 'Document Verified', 'Hired', 'Not Selected'].map((s) => `<option ${c.status === s ? 'selected' : ''}>${s}</option>`).join('')}</select>` : badge(c.status),
-      esc(c.notes || '-')
+      HR() && c.status !== 'Hired' ? `<button class="p" onclick="const ctc=prompt('Annual CTC for ${esc(c.name)}:',600000);if(ctc!==null)guard(async()=>{const r=await api('POST','/candidates/${c.id}/hire',{annual_ctc:ctc});await render();msg('Hired as '+r.code+' (temp pwd: '+r.tempPassword+') & added to Onboarding!',true)})()">1-Click Hire</button>` : ''
     ]))}</div>`;
+  },
+
+  async onboarding() {
+    const [list, emps] = await Promise.all([api('GET', '/onboarding'), HR() ? api('GET', '/employees') : Promise.resolve([])]);
+    const STAGES = ['Invite Sent', 'Docs Submitted', 'Courses Assigned', 'Buddy Paired', 'Portal Active', 'Completed'];
+    $('#view').innerHTML = (HR() ? `<div class="card"><h3>Start Onboarding for Employee</h3><div class="row">
+      <select id="ob_e">${emps.map((e) => `<option value="${e.id}">${esc(e.name)} (${e.code})</option>`).join('')}</select>
+      <select id="ob_b"><option value="">No buddy yet</option>${emps.map((e) => `<option value="${e.id}">Buddy: ${esc(e.name)}</option>`).join('')}</select>
+      <button class="p" onclick="guard(async()=>{await api('POST','/onboarding',{emp_id:ob_e.value,buddy_id:ob_b.value||null});render()})()">Add to Pipeline</button>
+    </div></div>` : '') +
+      `<div class="card"><h3>6-Stage New Starters Onboarding Board</h3>${tbl(['Employee', 'DOJ', 'Buddy', 'Stage', 'Health Info', 'ID Verified', 'Courses'], list.map((o) => [
+        `${esc(o.emp_name)} (${o.emp_code})`, o.doj || '-', esc(o.buddy_name || '-'),
+        `<select onchange="guard(async()=>{await api('PUT','/onboarding/${o.id}',{stage:this.value});msg('Stage updated',true)})()">${STAGES.map((s) => `<option ${o.stage === s ? 'selected' : ''}>${s}</option>`).join('')}</select>`,
+        `<input type="checkbox" ${o.health_submitted ? 'checked' : ''} onchange="guard(async()=>{await api('PUT','/onboarding/${o.id}',{health_submitted:this.checked})})()">`,
+        `<input type="checkbox" ${o.id_verified ? 'checked' : ''} onchange="guard(async()=>{await api('PUT','/onboarding/${o.id}',{id_verified:this.checked})})()">`,
+        `<input type="checkbox" ${o.courses_done ? 'checked' : ''} onchange="guard(async()=>{await api('PUT','/onboarding/${o.id}',{courses_done:this.checked})})()">`,
+      ]))}</div>`;
+  },
+
+  async performance() {
+    const [goals, kudos, surveys, emps] = await Promise.all([api('GET', '/goals'), api('GET', '/kudos'), api('GET', '/surveys'), api('GET', '/employees')]);
+    $('#view').innerHTML = `<div class="card"><h3>Performance Goals & OKRs</h3><div class="row">
+      <input id="gt" placeholder="Goal / OKR objective" style="flex:1"><select id="gq"><option>Q1</option><option>Q2</option><option>Q3</option><option>Q4</option></select>
+      ${MGR() ? `<select id="ge">${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>` : ''}
+      <button class="p" onclick="guard(async()=>{await api('POST','/goals',{title:gt.value,quarter:gq.value,emp_id:window.ge?ge.value:undefined});render()})()">Add Goal</button>
+    </div>${tbl(['Employee', 'Quarter', 'Goal / OKR', 'Progress %', 'Self (1-5)', 'Manager (1-5)'], goals.map((g) => [
+      esc(g.emp_name), badge(g.quarter, 'info'), esc(g.title),
+      `<input type="number" min="0" max="100" value="${g.progress}" style="width:70px" onchange="guard(async()=>{await api('PUT','/goals/${g.id}',{progress:this.value});msg('Progress saved',true)})()">`,
+      `<input type="number" min="0" max="5" value="${g.self_rating}" style="width:55px" onchange="guard(async()=>{await api('PUT','/goals/${g.id}',{self_rating:this.value})})()">`,
+      MGR() ? `<input type="number" min="0" max="5" value="${g.manager_rating}" style="width:55px" onchange="guard(async()=>{await api('PUT','/goals/${g.id}',{manager_rating:this.value})})()">` : (g.manager_rating || '-')
+    ]))}</div>
+    <div class="cols">
+      <div class="card"><h3>Peer Recognition & Kudos</h3><div class="row">
+        <select id="kt">${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+        <select id="kb"><option>Star Performer</option><option>Team Player</option><option>Problem Solver</option><option>Customer Hero</option></select>
+        <input id="km" placeholder="Shoutout message" style="flex:1">
+        <button class="p" onclick="guard(async()=>{await api('POST','/kudos',{to_emp_id:kt.value,badge:kb.value,message:km.value});render()})()">Send Kudos</button>
+      </div>${kudos.map((k) => `<div class="chat-msg"><b>${esc(k.from_name)}</b> praised <b>${esc(k.to_name)}</b> ${badge(k.badge, 'ok')}<div>${esc(k.message)}</div></div>`).join('') || '<p style="color:var(--muted);font-size:13px">No kudos yet.</p>'}</div>
+      <div class="card"><h3>Pulse Surveys</h3>
+        ${HR() ? `<div class="row"><input id="sq" placeholder="Ask a pulse question (1-5 scale)" style="flex:1"><button class="p" onclick="guard(async()=>{await api('POST','/surveys',{question:sq.value});render()})()">Launch</button></div>` : ''}
+        ${tbl(['Question', 'Avg', 'Resp', 'Your Rating'], surveys.map((s) => [
+          esc(s.question), s.avg_score ? badge(s.avg_score + '/5', 'ok') : '-', s.responses,
+          `<select onchange="guard(async()=>{await api('POST','/surveys/${s.id}/respond',{score:this.value});await render();msg('Response saved',true)})()"><option value="">Rate 1-5</option>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${s.my_score === n ? 'selected' : ''}>${n}</option>`).join('')}</select>`
+        ]))}
+      </div>
+    </div>`;
+  },
+
+  async compliance() {
+    const [docs, cpds, pols, emps] = await Promise.all([api('GET', '/compliance'), api('GET', '/cpd'), api('GET', '/policies'), HR() ? api('GET', '/employees') : Promise.resolve([])]);
+    $('#view').innerHTML = `<div class="card"><h3>Compliance Document Register (Auto Expiry Alerts)</h3><div class="row">
+      ${HR() ? `<select id="cde">${emps.map((e) => `<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>` : ''}
+      <input id="cdt" placeholder="Document / Licence (e.g. Visa, DBS, Safety Cert)"><input id="cdn" placeholder="Doc #"><input id="cdx" type="date">
+      <button class="p" onclick="guard(async()=>{await api('POST','/compliance',{emp_id:window.cde?cde.value:undefined,doc_type:cdt.value,doc_number:cdn.value,expiry_date:cdx.value});render()})()">Add</button>
+    </div>${tbl(['Employee', 'Document', 'Number', 'Expiry', 'Status'], docs.map((d) => [
+      esc(d.emp_name), esc(d.doc_type), esc(d.doc_number || '-'), d.expiry_date,
+      badge(d.alert + (d.daysLeft != null ? ` (${d.daysLeft}d)` : ''), d.alert === 'Expired' ? 'err' : d.alert === 'Expiring Soon' ? 'warn' : 'ok')
+    ]))}</div>
+    <div class="cols">
+      <div class="card"><h3>CPD Training Hours Log</h3><div class="row">
+        <input id="cpt" placeholder="Course / Training topic"><input id="cph" type="number" step="0.5" placeholder="Hours"><input id="cpd" type="date" value="${new Date().toISOString().slice(0, 10)}">
+        <button class="p" onclick="guard(async()=>{await api('POST','/cpd',{topic:cpt.value,hours:cph.value,completed_date:cpd.value});render()})()">Log CPD</button>
+      </div>${tbl(['Employee', 'Topic', 'Hours', 'Date'], cpds.map((c) => [esc(c.emp_name), esc(c.topic), c.hours + 'h', c.completed_date]))}</div>
+      <div class="card"><h3>Company Policy Library</h3>
+        ${HR() ? `<div class="row"><input id="plt" placeholder="Policy title"><input id="plc" placeholder="Category (HR/IT/Safety)"><input id="plb" placeholder="Summary / URL" style="flex:1"><button class="p" onclick="guard(async()=>{await api('POST','/policies',{title:plt.value,category:plc.value,content:plb.value});render()})()">Add</button></div>` : ''}
+        ${tbl(['Title', 'Category', 'Content'], pols.map((p) => [`<b>${esc(p.title)}</b>`, badge(p.category, 'info'), esc(p.content)]))}
+      </div>
+    </div>`;
+  },
+
+  async analytics() {
+    const rows = await api('GET', '/analytics/workforce'); window._wfRows = rows;
+    $('#view').innerHTML = `<div class="card"><h3>Workforce Analytics — Bradford Factor & Explainable Attrition Risk</h3>
+      <p style="font-size:12px;color:var(--muted);margin-top:-6px">Bradford Factor = Spells² × Total Days Absent. Attrition risk combines absence patterns, late frequency, and pulse engagement scores.</p>
+      <div class="row"><button class="s" onclick="downloadCsv('workforce-analytics.csv',[['Code','Name','Dept','Spells','AbsentDays','Bradford','Lates','Risk','Reasons'],...window._wfRows.map(x=>[x.code,x.name,x.department,x.spells,x.absentDays,x.bradford,x.lateCount,x.attritionRisk,x.reasons.join('; ')])])">Export Report CSV</button></div>
+      ${tbl(['Employee', 'Dept', 'Absence Spells', 'Days', 'Bradford Factor', 'Lates', 'Attrition Risk', 'Explainable Drivers'], rows.map((r) => [
+        `${esc(r.name)} (${r.code})`, esc(r.department || '-'), r.spells, r.absentDays,
+        badge(r.bradford, r.bradford >= 200 ? 'err' : r.bradford >= 50 ? 'warn' : 'ok'), r.lateCount,
+        badge(r.attritionRisk, r.attritionRisk === 'High' ? 'err' : r.attritionRisk === 'Medium' ? 'warn' : 'ok'), esc(r.reasons.join('; '))
+      ]))}</div>`;
   },
 
   async crm() {
@@ -321,14 +434,20 @@ const views = {
       x.code, `${esc(x.name)}<br><small style="color:var(--muted)">${esc(x.email)}</small>`, `${esc(x.department || '-')} · ${badge(x.role || 'employee')}`, '₹' + x.annual_ctc,
       x.salary_hold ? badge('On-Hold', 'err') : badge('Normal', 'ok'),
       `<button class="s" onclick="const v=prompt('New Annual CTC for ${esc(x.name)}:',${x.annual_ctc});if(v)guard(async()=>{await api('POST','/employees/${x.id}/increment',{new_ctc:v});await render();msg('Increment applied',true)})()">Increment</button>
-       <button class="s" onclick="guard(async()=>{await api('PUT','/employees/${x.id}',{salary_hold:${x.salary_hold ? 0 : 1}});render()})()">${x.salary_hold ? 'Release Hold' : 'Hold Salary'}</button>`
+       <button class="s" onclick="guard(async()=>{await api('PUT','/employees/${x.id}',{salary_hold:${x.salary_hold ? 0 : 1}});render()})()">${x.salary_hold ? 'Release Hold' : 'Hold Salary'}</button>
+       <button class="s" onclick="openLetterModal(${JSON.stringify(x).replace(/"/g, '&quot;')})">Letter / Cert</button>`
     ]))}</div>`;
   },
 
   async settings() {
-    const [hols, logs] = await Promise.all([api('GET', '/holidays'), HR() ? api('GET', '/audit') : Promise.resolve([])]);
+    const [hols, logs, keys] = await Promise.all([api('GET', '/holidays'), HR() ? api('GET', '/audit') : Promise.resolve([]), ME.role === 'org_admin' ? api('GET', '/api-keys') : Promise.resolve([])]);
     $('#view').innerHTML = `<div class="cols">
-      ${HR() ? `<div class="card"><h3>Organization & Statutory Settings</h3>
+      ${HR() ? `<div class="card"><h3>Country & Industry Preset (1-Click Setup)</h3>
+        <div class="row"><select id="pcntry">${[['IN', 'India (₹ · PF/ESIC)'], ['UK', 'United Kingdom (£ · 28d leave)'], ['US', 'United States ($ · PTO/Sick)'], ['UAE', 'UAE (AED · 30d leave)']].map(([k, l]) => `<option value="${k}" ${(ME.org.country || 'IN') === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <select id="pind">${['Technology', 'Consulting & Staffing', 'Healthcare', 'Dental Practices', 'Real Estate', 'Manufacturing', 'Solar', 'Travel & Tourism'].map((x) => `<option ${(ME.org.industry || 'Technology') === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+        <button class="p" onclick="guard(async()=>{await api('POST','/settings/preset',{country:pcntry.value,industry:pind.value});await render();msg('Country & industry preset applied',true)})()">Apply Preset</button></div>
+        <hr style="border:0;border-top:1px solid var(--border);margin:12px 0">
+        <h3>Organization & Statutory Settings</h3>
         <div class="row"><label>Company <input id="sn" value="${esc(ME.org.name)}"></label>
         <label>Work Pattern <select id="sw">${['5-day', '6-day', 'alternate'].map((x) => `<option ${ME.org.work_pattern === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
         <div class="row"><label>Shift Start <input id="ss" type="time" value="${esc(ME.org.shift_start)}"></label><label>Shift End <input id="se" type="time" value="${esc(ME.org.shift_end)}"></label></div>
@@ -339,6 +458,10 @@ const views = {
       <div class="card"><h3>Change My Password</h3>
         <div class="row"><input id="cp1" type="password" placeholder="Current password"><input id="cp2" type="password" placeholder="New password (8+ chars)">
         <button class="p" onclick="guard(async()=>{await api('POST','/change-password',{current_password:cp1.value,new_password:cp2.value});cp1.value='';cp2.value='';msg('Password updated',true)})()">Update</button></div>
+        ${ME.role === 'org_admin' ? `<hr style="border:0;border-top:1px solid var(--border);margin:14px 0"><h3>Read-Only HRMS API Keys</h3>
+        <p style="font-size:12px;color:var(--muted)">Call <code>GET /api/v1/directory</code> with header <code>X-API-Key: &lt;key&gt;</code></p>
+        <div class="row"><input id="akn" placeholder="Key label (e.g. BI Sync)"><button class="p" onclick="guard(async()=>{const r=await api('POST','/api-keys',{name:akn.value});await render();openModal('<h3>Copy Your API Key</h3><p>This key is shown only once:</p><pre style=\\'background:#f1f5f9;padding:10px;overflow-x:auto\\'>'+r.apiKey+'</pre><button class=\\'s\\' onclick=\\'closeModal()\\'>Close</button>')})()">Generate Key</button></div>
+        ${tbl(['Name', 'Prefix', 'Status', ''], keys.map((k) => [esc(k.name), `<code>${esc(k.key_prefix)}...</code>`, badge(k.active ? 'Active' : 'Revoked', k.active ? 'ok' : 'err'), k.active ? `<button class="d" onclick="guard(async()=>{await api('DELETE','/api-keys/${k.id}');render()})()">Revoke</button>` : '']))}` : ''}
       </div>
     </div>
     <div class="card"><h3>Holiday Calendar</h3>
@@ -349,16 +472,28 @@ const views = {
   },
 
   async support() {
-    const tks = await api('GET', '/tickets');
-    $('#view').innerHTML = `<div class="card"><h3>Raise Support Ticket</h3><div class="row">
-      <input id="ts" placeholder="Subject"><select id="tp"><option>Medium</option><option>High</option><option>Critical</option><option>Low</option></select>
-      <input id="td" placeholder="Describe issue..." style="flex:1">
-      <button class="p" onclick="guard(async()=>{await api('POST','/tickets',{subject:ts.value,priority:tp.value,description:td.value});await render();msg('Ticket created',true)})()">Submit</button>
-    </div></div>
-    <div class="card"><h3>Tickets</h3>${tbl(['Subject', 'By', 'Priority', 'Status', 'Description', ''], tks.map((t) => [
-      `<b>${esc(t.subject)}</b>`, esc(t.author_name), badge(t.priority, t.priority === 'Critical' ? 'err' : 'warn'), badge(t.status, t.status === 'Resolved' ? 'ok' : 'info'), esc(t.description),
-      HR() && t.status !== 'Resolved' ? `<button class="p" onclick="guard(async()=>{await api('PUT','/tickets/${t.id}',{status:'Resolved'});render()})()">Resolve</button>` : ''
-    ]))}</div>`;
+    const [tks, concs] = await Promise.all([api('GET', '/tickets'), api('GET', '/concerns')]);
+    $('#view').innerHTML = `<div class="cols">
+      <div class="card"><h3>Raise Support Ticket</h3><div class="row">
+        <input id="ts" placeholder="Subject"><select id="tp"><option>Medium</option><option>High</option><option>Critical</option><option>Low</option></select>
+        <input id="td" placeholder="Describe issue..." style="flex:1">
+        <button class="p" onclick="guard(async()=>{await api('POST','/tickets',{subject:ts.value,priority:tp.value,description:td.value});await render();msg('Ticket created',true)})()">Submit</button>
+      </div>${tbl(['Subject', 'Priority', 'Status', ''], tks.map((t) => [
+        `<b>${esc(t.subject)}</b><br><small style="color:var(--muted)">${esc(t.description)}</small>`, badge(t.priority, t.priority === 'Critical' ? 'err' : 'warn'), badge(t.status, t.status === 'Resolved' ? 'ok' : 'info'),
+        HR() && t.status !== 'Resolved' ? `<button class="p" onclick="guard(async()=>{await api('PUT','/tickets/${t.id}',{status:'Resolved'});render()})()">Resolve</button>` : ''
+      ]))}</div>
+      <div class="card"><h3>Confidential Workplace Concerns</h3>
+        <p style="font-size:12px;color:var(--muted);margin-top:-6px">Routed privately to HR / Admin case handlers.</p>
+        <div class="row"><select id="ccat"><option>Workplace</option><option>Harassment</option><option>Safety</option><option>Ethics</option></select>
+        <label style="font-size:12px"><input id="canon" type="checkbox" checked> Submit anonymously</label></div>
+        <textarea id="cdet" placeholder="Describe your concern confidentially..."></textarea>
+        <button class="p" style="margin-top:6px" onclick="guard(async()=>{await api('POST','/concerns',{category:ccat.value,anonymous:canon.checked,details:cdet.value});await render();msg('Confidential concern logged',true)})()">Submit Concern</button>
+        <div style="margin-top:12px">${tbl(['Category', 'Details', 'Status', ''], concs.map((c) => [
+          badge(c.category, 'warn') + (c.anonymous ? ' ' + badge('Anon') : ''), esc(c.details), badge(c.status, c.status === 'Resolved' ? 'ok' : 'info'),
+          HR() && c.status !== 'Resolved' ? `<button class="s" onclick="guard(async()=>{await api('PUT','/concerns/${c.id}',{status:'Resolved'});render()})()">Resolve</button>` : ''
+        ]))}</div>
+      </div>
+    </div>`;
   },
 };
 
@@ -389,6 +524,20 @@ async function importLeadsCsv(file) {
   const rows = lines.slice(1).map((cols) => Object.fromEntries(hdr.map((h, i) => [h, cols[i] || ''])));
   const r = await api('POST', '/leads/import', { rows });
   await render(); msg(`Imported ${r.imported} leads from CSV`, true);
+}
+
+function openLetterModal(emp) {
+  const cur = ME.org.currency || '₹', dt = new Date().toISOString().slice(0, 10);
+  openModal(`<div class="no-print row"><button class="p" onclick="window.print()">Print / Save PDF</button><button class="s" onclick="closeModal()">Close</button></div>
+    <div style="border:1px solid var(--border);padding:20px;border-radius:8px;margin-top:8px">
+      <h2 style="margin-top:0">${esc(ME.org.name)}</h2>
+      <p style="color:var(--muted);font-size:12px">Date: ${dt} · Ref: ${esc(emp.code)}/OFFER</p>
+      <h3>Offer & Employment Confirmation Letter</h3>
+      <p>Dear <b>${esc(emp.name)}</b>,</p>
+      <p>We are pleased to confirm your employment with <b>${esc(ME.org.name)}</b> as <b>${esc(emp.designation || 'Associate')}</b> in the <b>${esc(emp.department || 'General')}</b> department, effective <b>${esc(emp.doj || dt)}</b>.</p>
+      <p>Your annual Cost to Company (CTC) is <b>${cur}${emp.annual_ctc}</b>, subject to applicable statutory deductions and company policies.</p>
+      <p style="margin-top:28px">Sincerely,<br><b>HR Department, ${esc(ME.org.name)}</b></p>
+    </div>`);
 }
 
 render();

@@ -96,6 +96,55 @@ server.listen(0, async () => {
     ok((await call('PUT', `/tickets/${tk.j.id}`, { status: 'Resolved' }, A)).s === 200, 'support ticket resolved');
     ok((await call('GET', '/audit', null, A)).j.length >= 5, 'audit trail populated');
 
+    // 11. Geofenced Attendance Location
+    ok((await call('POST', '/locations', { name: 'HQ Hyderabad', lat: 17.385, lng: 78.4867, radius_m: 300 }, A)).j.id > 0, 'geofence site created');
+    const ci = await call('POST', '/attendance/check-in', { lat: 17.3851, lng: 78.4868 }, A);
+    ok(ci.j.in_geofence === true && ci.j.location_name === 'HQ Hyderabad', 'geofenced check-in verified inside radius');
+
+    // 12. 1-Click Hire -> Employee + 6-Stage Onboarding
+    const candsA = (await call('GET', '/candidates', null, A)).j;
+    const hired = await call('POST', `/candidates/${candsA[0].id}/hire`, { annual_ctc: 900000, department: 'Engineering' }, A);
+    ok(hired.j.employee_id > 0 && hired.j.code === 'EMP003', '1-click hire created employee');
+    const obs = (await call('GET', '/onboarding', null, A)).j;
+    ok(obs.length === 1 && obs[0].stage === 'Invite Sent', 'onboarding card auto-created');
+    ok((await call('PUT', `/onboarding/${obs[0].id}`, { stage: 'Buddy Paired', health_submitted: true, id_verified: true }, A)).s === 200, 'onboarding stage updated');
+
+    // 13. Goals/OKRs, Peer Kudos & Pulse Surveys
+    const goal = await call('POST', '/goals', { emp_id: e.j.id, title: 'Ship v2 API', quarter: 'Q2' }, A);
+    ok((await call('PUT', `/goals/${goal.j.id}`, { progress: 75, self_rating: 4, manager_rating: 5 }, A)).s === 200, 'goal progress & ratings updated');
+    ok((await call('POST', '/kudos', { to_emp_id: e.j.id, badge: 'Star Performer', message: 'Great release!' }, A)).j.id > 0, 'peer kudos sent');
+    const surv = await call('POST', '/surveys', { question: 'How happy are you this week?' }, A);
+    ok((await call('POST', `/surveys/${surv.j.id}/respond`, { score: 2 }, E)).s === 200, 'pulse survey response saved');
+
+    // 14. Workforce Analytics (Bradford Factor & Explainable Attrition Risk)
+    const wf = (await call('GET', '/analytics/workforce', null, A)).j;
+    const empRow = wf.find((r) => r.id === e.j.id);
+    ok(empRow && empRow.bradford >= 3 && empRow.reasons.length > 0, 'Bradford Factor & explainable attrition risk computed');
+
+    // 15. Compliance Expiry Register, CPD Hours & Policy Library
+    ok((await call('POST', '/compliance', { emp_id: e.j.id, doc_type: 'ISO Safety Cert', expiry_date: '2020-01-01' }, A)).j.id > 0, 'compliance doc added');
+    ok((await call('GET', '/compliance', null, A)).j[0].alert === 'Expired', 'expired compliance doc flagged');
+    ok((await call('POST', '/cpd', { topic: 'Security Fundamentals', hours: 3 }, E)).j.id > 0, 'CPD hours logged');
+    ok((await call('POST', '/policies', { title: 'Remote Work Policy', category: 'HR', content: 'Hybrid 3 days/week' }, A)).j.id > 0, 'policy published');
+
+    // 16. Expenses, Loans & Confidential Concerns
+    const exp = await call('POST', '/expenses', { category: 'Travel', amount: 2500, note: 'Client visit' }, E);
+    ok((await call('POST', `/expenses/${exp.j.id}/decision`, { decision: 'approved' }, A)).s === 200, 'expense approved');
+    ok((await call('POST', '/loans', { emp_id: e.j.id, amount: 60000, emi_months: 6 }, A)).j.monthly_emi === 10000, 'salary loan EMI computed');
+    ok((await call('POST', '/concerns', { category: 'Workplace', anonymous: true, details: 'Need better ergonomics' }, E)).j.id > 0, 'anonymous concern submitted');
+    ok((await call('GET', '/concerns', null, A)).j[0].reporter_emp_id === null, 'anonymous concern hides reporter ID from HR');
+
+    // 17. Country Preset & Read-Only Tenant API Keys
+    ok((await call('POST', '/settings/preset', { country: 'UK', industry: 'Healthcare' }, A)).j.preset.currency === '£', 'UK country preset applied');
+    const ak = await call('POST', '/api-keys', { name: 'External BI' }, A);
+    ok(ak.j.apiKey && ak.j.apiKey.startsWith('hrms_ro_'), 'read-only API key generated');
+    const dirRes = await fetch(base + '/v1/directory', { headers: { 'X-API-Key': ak.j.apiKey } });
+    const dirJson = await dirRes.json();
+    ok(dirRes.status === 200 && dirJson.employees.length === 3, 'read-only API key fetches tenant directory');
+    ok((await call('DELETE', `/api-keys/${ak.j.id}`, null, A)).s === 200, 'API key revoked');
+    const revRes = await fetch(base + '/v1/directory', { headers: { 'X-API-Key': ak.j.apiKey } });
+    ok(revRes.status === 401, 'revoked API key rejected');
+
     console.log(`\nAll ${pass} checks passed`);
   } catch (err) {
     console.error('FAIL', err.message);

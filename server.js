@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS orgs(
   id INTEGER PRIMARY KEY, name TEXT, plan TEXT DEFAULT 'Starter', max_emp INTEGER DEFAULT 25,
   work_pattern TEXT DEFAULT '5-day', shift_start TEXT DEFAULT '09:30', shift_end TEXT DEFAULT '18:30',
   payroll_mode TEXT DEFAULT 'leave', pf_enabled INTEGER DEFAULT 1, esic_enabled INTEGER DEFAULT 0,
+  country TEXT DEFAULT 'IN', currency TEXT DEFAULT '₹', industry TEXT DEFAULT 'Technology',
   leave_quotas TEXT DEFAULT '{"casual":12,"sick":10,"earned":15,"maternity":180,"paternity":15}',
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
@@ -48,6 +49,20 @@ CREATE TABLE IF NOT EXISTS clients(id INTEGER PRIMARY KEY, org_id INTEGER, lead_
 CREATE TABLE IF NOT EXISTS crm_interactions(id INTEGER PRIMARY KEY, org_id INTEGER, entity_type TEXT, entity_id INTEGER, kind TEXT, summary TEXT, next_followup TEXT DEFAULT '', status TEXT DEFAULT 'Completed', user_name TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE IF NOT EXISTS support_tickets(id INTEGER PRIMARY KEY, org_id INTEGER, user_id INTEGER, author_name TEXT, subject TEXT, description TEXT, priority TEXT DEFAULT 'Medium', status TEXT DEFAULT 'Open', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+
+CREATE TABLE IF NOT EXISTS locations(id INTEGER PRIMARY KEY, org_id INTEGER, name TEXT, lat REAL, lng REAL, radius_m INTEGER DEFAULT 250, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS onboarding(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER UNIQUE, stage TEXT DEFAULT 'Invite Sent', buddy_id INTEGER, health_submitted INTEGER DEFAULT 0, id_verified INTEGER DEFAULT 0, courses_done INTEGER DEFAULT 0, notes TEXT DEFAULT '', updated_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, title TEXT, quarter TEXT DEFAULT 'Q1', progress INTEGER DEFAULT 0, self_rating INTEGER DEFAULT 0, manager_rating INTEGER DEFAULT 0, status TEXT DEFAULT 'Active', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS kudos(id INTEGER PRIMARY KEY, org_id INTEGER, from_emp_id INTEGER, from_name TEXT, to_emp_id INTEGER, to_name TEXT, badge TEXT DEFAULT 'Star', message TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS surveys(id INTEGER PRIMARY KEY, org_id INTEGER, question TEXT, active INTEGER DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS survey_responses(id INTEGER PRIMARY KEY, org_id INTEGER, survey_id INTEGER, emp_id INTEGER, score INTEGER, comment TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(survey_id, emp_id));
+CREATE TABLE IF NOT EXISTS compliance_docs(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, doc_type TEXT, doc_number TEXT DEFAULT '', expiry_date TEXT, notes TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS cpd_logs(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, topic TEXT, hours REAL DEFAULT 1, completed_date TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS policies(id INTEGER PRIMARY KEY, org_id INTEGER, title TEXT, category TEXT DEFAULT 'HR', content TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS expenses(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, category TEXT, amount REAL, expense_date TEXT, note TEXT DEFAULT '', status TEXT DEFAULT 'pending', decided_by INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS loans(id INTEGER PRIMARY KEY, org_id INTEGER, emp_id INTEGER, amount REAL, emi_months INTEGER DEFAULT 6, monthly_emi REAL, remaining REAL, status TEXT DEFAULT 'active', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS concerns(id INTEGER PRIMARY KEY, org_id INTEGER, reporter_emp_id INTEGER, anonymous INTEGER DEFAULT 1, category TEXT DEFAULT 'Workplace', details TEXT, status TEXT DEFAULT 'Open', resolution_note TEXT DEFAULT '', created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS api_keys(id INTEGER PRIMARY KEY, org_id INTEGER, name TEXT, key_prefix TEXT, key_hash TEXT UNIQUE, active INTEGER DEFAULT 1, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 `);
 
 // Safe migrations for existing production DBs
@@ -71,6 +86,13 @@ const migrations = [
   "ALTER TABLE payslips ADD COLUMN locked INTEGER DEFAULT 0",
   "ALTER TABLE payslips ADD COLUMN on_hold INTEGER DEFAULT 0",
   "ALTER TABLE audit ADD COLUMN module TEXT DEFAULT 'core'",
+  "ALTER TABLE orgs ADD COLUMN country TEXT DEFAULT 'IN'",
+  "ALTER TABLE orgs ADD COLUMN currency TEXT DEFAULT '₹'",
+  "ALTER TABLE orgs ADD COLUMN industry TEXT DEFAULT 'Technology'",
+  "ALTER TABLE attendance ADD COLUMN lat REAL",
+  "ALTER TABLE attendance ADD COLUMN lng REAL",
+  "ALTER TABLE attendance ADD COLUMN location_name TEXT",
+  "ALTER TABLE attendance ADD COLUMN in_geofence INTEGER",
 ];
 for (const sql of migrations) { try { db.exec(sql); } catch {} }
 
@@ -88,6 +110,18 @@ const need = (c, m) => { if (!c) throw new HttpErr(400, m); };
 const today = () => new Date().toISOString().slice(0, 10);
 const validDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '') && !isNaN(new Date(d));
 const daysBetween = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5) + 1;
+const COUNTRY_PRESETS = {
+  IN: { currency: '₹', pf_enabled: 1, esic_enabled: 1, leave_quotas: { casual: 12, sick: 8, earned: 15, maternity: 180, paternity: 15 } },
+  UK: { currency: '£', pf_enabled: 0, esic_enabled: 0, leave_quotas: { casual: 0, sick: 10, earned: 28, maternity: 180, paternity: 14 } },
+  US: { currency: '$', pf_enabled: 0, esic_enabled: 0, leave_quotas: { casual: 0, sick: 5, earned: 15, maternity: 84, paternity: 14 } },
+  UAE: { currency: 'AED ', pf_enabled: 0, esic_enabled: 0, leave_quotas: { casual: 0, sick: 15, earned: 30, maternity: 60, paternity: 5 } },
+};
+function haversineM(lat1, lng1, lat2, lng2) {
+  const R = 6371000, rad = (x) => (x * Math.PI) / 180;
+  const dLat = rad(lat2 - lat1), dLng = rad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 // ---------- payroll (configurable PF/ESIC + Leave-Based or Attendance-Based) ----------
 const PAYROLL_CFG = { basicPct: 0.40, hraPctOfBasic: 0.50, pfRate: 0.12, pfWageCap: 15000, esicRate: 0.0075, esicEmployerRate: 0.0325, esicCap: 21000, ptSlab: 200, ptThreshold: 15000 };
@@ -179,11 +213,20 @@ route('PUT', '/api/settings', true, ({ u, body }) => {
   need(isHR(u), 'forbidden');
   const o = one('SELECT * FROM orgs WHERE id=?', u.org);
   const m = { ...o, ...body };
-  run('UPDATE orgs SET name=?,work_pattern=?,shift_start=?,shift_end=?,payroll_mode=?,pf_enabled=?,esic_enabled=?,leave_quotas=? WHERE id=?',
+  run('UPDATE orgs SET name=?,work_pattern=?,shift_start=?,shift_end=?,payroll_mode=?,pf_enabled=?,esic_enabled=?,country=?,currency=?,industry=?,leave_quotas=? WHERE id=?',
     m.name, m.work_pattern, m.shift_start, m.shift_end, m.payroll_mode, m.pf_enabled ? 1 : 0, m.esic_enabled ? 1 : 0,
+    m.country || 'IN', m.currency || '₹', m.industry || 'Technology',
     typeof m.leave_quotas === 'string' ? m.leave_quotas : JSON.stringify(m.leave_quotas), u.org);
-  audit(u, 'settings.update', `mode=${m.payroll_mode}, pf=${m.pf_enabled}, esic=${m.esic_enabled}`, 'admin');
+  audit(u, 'settings.update', `country=${m.country || 'IN'}, mode=${m.payroll_mode}, pf=${m.pf_enabled}`, 'admin');
   return { ok: true };
+});
+route('POST', '/api/settings/preset', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden');
+  const p = COUNTRY_PRESETS[body.country]; need(p, 'country must be IN, UK, US, or UAE');
+  run('UPDATE orgs SET country=?,currency=?,pf_enabled=?,esic_enabled=?,leave_quotas=?,industry=? WHERE id=?',
+    body.country, p.currency, p.pf_enabled, p.esic_enabled, JSON.stringify(p.leave_quotas), body.industry || 'Technology', u.org);
+  audit(u, 'settings.preset', `${body.country} / ${body.industry || 'Technology'}`, 'admin');
+  return { ok: true, country: body.country, preset: p };
 });
 route('GET', '/api/holidays', true, ({ u }) => q('SELECT * FROM holidays WHERE org_id=? ORDER BY day', u.org));
 route('POST', '/api/holidays', true, ({ u, body }) => {
@@ -250,9 +293,19 @@ route('POST', '/api/attendance/check-in', true, ({ u, body }) => {
   const hhmm = now.toTimeString().slice(0, 5);
   const isLate = org?.shift_start && hhmm > org.shift_start ? 1 : 0;
   const selfie = body.selfie && String(body.selfie).length < 250000 ? String(body.selfie) : null;
-  run('INSERT INTO attendance(org_id,emp_id,day,check_in,status,is_late,selfie_in) VALUES(?,?,?,?,?,?,?)',
-    u.org, u.emp, t, now.toISOString(), isLate ? 'late' : 'present', isLate, selfie);
-  return { ok: true, is_late: Boolean(isLate) };
+  let lat = body.lat != null ? Number(body.lat) : null, lng = body.lng != null ? Number(body.lng) : null;
+  let locName = null, inGeo = null;
+  if (lat != null && lng != null && isFinite(lat) && isFinite(lng)) {
+    const locs = q('SELECT * FROM locations WHERE org_id=?', u.org);
+    if (locs.length) {
+      let best = null, bestD = Infinity;
+      for (const l of locs) { const d = haversineM(lat, lng, l.lat, l.lng); if (d < bestD) { bestD = d; best = l; } }
+      locName = best.name; inGeo = bestD <= best.radius_m ? 1 : 0;
+    }
+  }
+  run('INSERT INTO attendance(org_id,emp_id,day,check_in,status,is_late,selfie_in,lat,lng,location_name,in_geofence) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+    u.org, u.emp, t, now.toISOString(), isLate ? 'late' : 'present', isLate, selfie, lat, lng, locName, inGeo);
+  return { ok: true, is_late: Boolean(isLate), location_name: locName, in_geofence: inGeo === null ? null : Boolean(inGeo) };
 });
 route('POST', '/api/attendance/break-start', true, ({ u }) => {
   const ex = one('SELECT * FROM attendance WHERE emp_id=? AND day=?', u.emp, today());
@@ -599,6 +652,239 @@ route('GET', '/api/audit', true, ({ u }) => {
   return q('SELECT * FROM audit WHERE org_id=? ORDER BY id DESC LIMIT 200', u.org);
 });
 
+// --- Geofence Office / Site Locations ---
+route('GET', '/api/locations', true, ({ u }) => q('SELECT * FROM locations WHERE org_id=? ORDER BY id DESC', u.org));
+route('POST', '/api/locations', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden');
+  const lat = Number(body.lat), lng = Number(body.lng), rad = Number(body.radius_m || 250);
+  need(body.name && isFinite(lat) && isFinite(lng) && rad > 0, 'name, lat, lng, radius_m required');
+  const id = run('INSERT INTO locations(org_id,name,lat,lng,radius_m) VALUES(?,?,?,?,?)', u.org, body.name, lat, lng, rad).lastInsertRowid;
+  audit(u, 'location.create', `${body.name} (${rad}m)`, 'attendance');
+  return { id: Number(id) };
+});
+route('DELETE', '/api/locations/:id', true, ({ u, params }) => {
+  need(isHR(u), 'forbidden');
+  run('DELETE FROM locations WHERE id=? AND org_id=?', params.id, u.org);
+  return { ok: true };
+});
+
+// --- 1-Click Hire Candidate -> Employee + Onboarding Card ---
+route('POST', '/api/candidates/:id/hire', true, ({ u, params, body }) => {
+  need(isHR(u), 'forbidden');
+  const c = one('SELECT * FROM candidates WHERE id=? AND org_id=?', params.id, u.org); if (!c) throw new HttpErr(404, 'candidate not found');
+  need(!one('SELECT 1 FROM users WHERE email=?', c.email.toLowerCase()), 'candidate email already an employee');
+  const code = 'EMP' + String(one('SELECT COUNT(*) c FROM employees WHERE org_id=?', u.org).c + 1).padStart(3, '0');
+  const pw = crypto.randomBytes(5).toString('hex');
+  run('BEGIN');
+  try {
+    const eid = run('INSERT INTO employees(org_id,code,name,email,department,designation,doj,annual_ctc) VALUES(?,?,?,?,?,?,?,?)',
+      u.org, code, c.name, c.email.toLowerCase(), body.department || 'General', c.role_applied || 'Associate', today(), Number(body.annual_ctc || 0)).lastInsertRowid;
+    run('INSERT INTO users(org_id,email,pass,role,emp_id) VALUES(?,?,?,?,?)', u.org, c.email.toLowerCase(), hash(pw), 'employee', eid);
+    run("UPDATE candidates SET status='Hired' WHERE id=? AND org_id=?", c.id, u.org);
+    run('INSERT INTO onboarding(org_id,emp_id,stage,buddy_id) VALUES(?,?,?,?)', u.org, eid, 'Invite Sent', body.buddy_id || null);
+    run('COMMIT');
+    audit(u, 'candidate.hire', `${c.name} -> ${code}`, 'recruitment');
+    return { employee_id: Number(eid), code, tempPassword: pw };
+  } catch (e) { run('ROLLBACK'); throw e; }
+});
+
+// --- New Starters Onboarding Pipeline ---
+route('GET', '/api/onboarding', true, ({ u }) => {
+  const base = `SELECT o.*, e.name emp_name, e.code emp_code, e.doj, b.name buddy_name
+    FROM onboarding o JOIN employees e ON e.id=o.emp_id LEFT JOIN employees b ON b.id=o.buddy_id WHERE o.org_id=?`;
+  return isHR(u) || u.role === 'manager' ? q(base + ' ORDER BY o.id DESC', u.org) : q(base + ' AND o.emp_id=?', u.org, u.emp);
+});
+route('POST', '/api/onboarding', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden');
+  const e = one('SELECT id FROM employees WHERE id=? AND org_id=?', body.emp_id, u.org); need(e, 'employee not found');
+  run('INSERT INTO onboarding(org_id,emp_id,stage,buddy_id,notes) VALUES(?,?,?,?,?) ON CONFLICT(emp_id) DO UPDATE SET stage=excluded.stage, buddy_id=excluded.buddy_id, notes=excluded.notes',
+    u.org, e.id, body.stage || 'Invite Sent', body.buddy_id || null, body.notes || '');
+  return { ok: true };
+});
+route('PUT', '/api/onboarding/:id', true, ({ u, params, body }) => {
+  const o = one('SELECT * FROM onboarding WHERE id=? AND org_id=?', params.id, u.org); if (!o) throw new HttpErr(404, 'not found');
+  need(isHR(u) || o.emp_id === u.emp, 'forbidden');
+  const m = { ...o, ...body };
+  run('UPDATE onboarding SET stage=?,buddy_id=?,health_submitted=?,id_verified=?,courses_done=?,notes=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND org_id=?',
+    m.stage, m.buddy_id || null, m.health_submitted ? 1 : 0, m.id_verified ? 1 : 0, m.courses_done ? 1 : 0, m.notes || '', o.id, u.org);
+  return { ok: true };
+});
+
+// --- Performance, Goals & OKRs ---
+route('GET', '/api/goals', true, ({ u }) => {
+  const base = 'SELECT g.*, e.name emp_name FROM goals g JOIN employees e ON e.id=g.emp_id WHERE g.org_id=?';
+  return isHR(u) || u.role === 'manager' ? q(base + ' ORDER BY g.id DESC', u.org) : q(base + ' AND g.emp_id=? ORDER BY g.id DESC', u.org, u.emp);
+});
+route('POST', '/api/goals', true, ({ u, body }) => {
+  need(body.title, 'goal title required');
+  const empId = isHR(u) || u.role === 'manager' ? (body.emp_id || u.emp) : u.emp;
+  const id = run('INSERT INTO goals(org_id,emp_id,title,quarter,progress,status) VALUES(?,?,?,?,?,?)',
+    u.org, empId, body.title, body.quarter || 'Q1', Number(body.progress || 0), 'Active').lastInsertRowid;
+  return { id: Number(id) };
+});
+route('PUT', '/api/goals/:id', true, ({ u, params, body }) => {
+  const g = one('SELECT * FROM goals WHERE id=? AND org_id=?', params.id, u.org); if (!g) throw new HttpErr(404, 'not found');
+  need(isHR(u) || u.role === 'manager' || g.emp_id === u.emp, 'forbidden');
+  const m = { ...g, ...body };
+  const mgrRating = isHR(u) || u.role === 'manager' ? Number(m.manager_rating || 0) : g.manager_rating;
+  run('UPDATE goals SET progress=?,self_rating=?,manager_rating=?,status=? WHERE id=? AND org_id=?',
+    Math.max(0, Math.min(100, Number(m.progress || 0))), Number(m.self_rating || 0), mgrRating, m.status || 'Active', g.id, u.org);
+  return { ok: true };
+});
+
+// --- Engagement: Peer Recognition (Kudos) & Pulse Surveys ---
+route('GET', '/api/kudos', true, ({ u }) => q('SELECT * FROM kudos WHERE org_id=? ORDER BY id DESC LIMIT 50', u.org));
+route('POST', '/api/kudos', true, ({ u, body }) => {
+  need(body.to_emp_id && body.message, 'recipient and message required');
+  const fromE = one('SELECT name FROM employees WHERE id=? AND org_id=?', u.emp, u.org);
+  const toE = one('SELECT id, name FROM employees WHERE id=? AND org_id=?', body.to_emp_id, u.org); need(toE, 'recipient not found');
+  const id = run('INSERT INTO kudos(org_id,from_emp_id,from_name,to_emp_id,to_name,badge,message) VALUES(?,?,?,?,?,?,?)',
+    u.org, u.emp, fromE?.name || 'Colleague', toE.id, toE.name, body.badge || 'Star', body.message).lastInsertRowid;
+  return { id: Number(id) };
+});
+route('GET', '/api/surveys', true, ({ u }) => q(`
+  SELECT s.*, COUNT(r.id) responses, ROUND(AVG(r.score),1) avg_score,
+    MAX(CASE WHEN r.emp_id=? THEN r.score END) my_score
+  FROM surveys s LEFT JOIN survey_responses r ON r.survey_id=s.id WHERE s.org_id=? GROUP BY s.id ORDER BY s.id DESC`, u.emp, u.org));
+route('POST', '/api/surveys', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden'); need(body.question, 'question required');
+  const id = run('INSERT INTO surveys(org_id,question) VALUES(?,?)', u.org, body.question).lastInsertRowid;
+  return { id: Number(id) };
+});
+route('POST', '/api/surveys/:id/respond', true, ({ u, params, body }) => {
+  const s = one('SELECT 1 FROM surveys WHERE id=? AND org_id=?', params.id, u.org); if (!s) throw new HttpErr(404, 'not found');
+  const score = Number(body.score); need(score >= 1 && score <= 5, 'score must be 1 to 5');
+  run('INSERT INTO survey_responses(org_id,survey_id,emp_id,score,comment) VALUES(?,?,?,?,?) ON CONFLICT(survey_id,emp_id) DO UPDATE SET score=excluded.score, comment=excluded.comment',
+    u.org, params.id, u.emp, score, body.comment || '');
+  return { ok: true };
+});
+
+// --- Workforce Analytics: Bradford Factor & Explainable Attrition Risk ---
+route('GET', '/api/analytics/workforce', true, ({ u }) => {
+  need(isHR(u) || u.role === 'manager', 'forbidden');
+  const emps = q("SELECT id,code,name,department,designation,annual_ctc FROM employees WHERE org_id=? AND status='active'", u.org);
+  return emps.map((e) => {
+    const abs = q("SELECT days FROM leaves WHERE org_id=? AND emp_id=? AND status='approved' AND type IN ('sick','casual','unpaid')", u.org, e.id);
+    const spells = abs.length, totalDays = abs.reduce((a, b) => a + b.days, 0);
+    const bradford = Math.round(spells * spells * totalDays);
+    const lates = one('SELECT COUNT(*) c FROM attendance WHERE org_id=? AND emp_id=? AND is_late=1', u.org, e.id).c;
+    const avgPulse = one('SELECT AVG(score) a FROM survey_responses WHERE org_id=? AND emp_id=?', u.org, e.id).a;
+    const reasons = []; let score = 0;
+    if (bradford >= 200) { score += 45; reasons.push(`High Bradford Factor (${bradford})`); } else if (bradford >= 50) { score += 20; reasons.push(`Elevated absence pattern (BF ${bradford})`); }
+    if (lates >= 3) { score += 25; reasons.push(`${lates} late check-ins`); }
+    if (avgPulse != null && avgPulse <= 2.5) { score += 30; reasons.push(`Low pulse survey score (${avgPulse.toFixed(1)}/5)`); }
+    if (!reasons.length) reasons.push('Healthy attendance & engagement');
+    const risk = score >= 50 ? 'High' : score >= 25 ? 'Medium' : 'Low';
+    return { ...e, spells, absentDays: totalDays, bradford, lateCount: lates, attritionRisk: risk, riskScore: score, reasons };
+  });
+});
+
+// --- Compliance Register (Expiry Alerts), CPD Hours & Policy Library ---
+route('GET', '/api/compliance', true, ({ u }) => {
+  const base = 'SELECT c.*, e.name emp_name, e.code emp_code FROM compliance_docs c JOIN employees e ON e.id=c.emp_id WHERE c.org_id=?';
+  const rows = isHR(u) ? q(base + ' ORDER BY c.expiry_date', u.org) : q(base + ' AND c.emp_id=? ORDER BY c.expiry_date', u.org, u.emp);
+  const now = Date.now();
+  return rows.map((r) => {
+    const daysLeft = r.expiry_date ? Math.ceil((new Date(r.expiry_date).getTime() - now) / 864e5) : null;
+    const alert = daysLeft === null ? 'OK' : daysLeft < 0 ? 'Expired' : daysLeft <= 30 ? 'Expiring Soon' : 'Valid';
+    return { ...r, daysLeft, alert };
+  });
+});
+route('POST', '/api/compliance', true, ({ u, body }) => {
+  need(body.doc_type && validDate(body.expiry_date), 'doc_type and valid expiry_date required');
+  const empId = isHR(u) ? (body.emp_id || u.emp) : u.emp;
+  const id = run('INSERT INTO compliance_docs(org_id,emp_id,doc_type,doc_number,expiry_date,notes) VALUES(?,?,?,?,?,?)',
+    u.org, empId, body.doc_type, body.doc_number || '', body.expiry_date, body.notes || '').lastInsertRowid;
+  audit(u, 'compliance.add', `${body.doc_type} exp ${body.expiry_date}`, 'compliance');
+  return { id: Number(id) };
+});
+route('GET', '/api/cpd', true, ({ u }) => isHR(u)
+  ? q('SELECT c.*, e.name emp_name FROM cpd_logs c JOIN employees e ON e.id=c.emp_id WHERE c.org_id=? ORDER BY completed_date DESC', u.org)
+  : q('SELECT c.*, e.name emp_name FROM cpd_logs c JOIN employees e ON e.id=c.emp_id WHERE c.org_id=? AND c.emp_id=? ORDER BY completed_date DESC', u.org, u.emp));
+route('POST', '/api/cpd', true, ({ u, body }) => {
+  need(body.topic && Number(body.hours) > 0, 'topic and positive hours required');
+  const id = run('INSERT INTO cpd_logs(org_id,emp_id,topic,hours,completed_date) VALUES(?,?,?,?,?)',
+    u.org, u.emp, body.topic, Number(body.hours), body.completed_date || today()).lastInsertRowid;
+  return { id: Number(id) };
+});
+route('GET', '/api/policies', true, ({ u }) => q('SELECT * FROM policies WHERE org_id=? ORDER BY id DESC', u.org));
+route('POST', '/api/policies', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden'); need(body.title && body.content, 'title and content required');
+  const id = run('INSERT INTO policies(org_id,title,category,content) VALUES(?,?,?,?)', u.org, body.title, body.category || 'HR', body.content).lastInsertRowid;
+  return { id: Number(id) };
+});
+
+// --- Expenses / Reimbursements & Salary Advances / Loans ---
+route('GET', '/api/expenses', true, ({ u }) => {
+  const base = 'SELECT x.*, e.name emp_name FROM expenses x JOIN employees e ON e.id=x.emp_id WHERE x.org_id=?';
+  return isHR(u) || u.role === 'manager' ? q(base + ' ORDER BY x.id DESC', u.org) : q(base + ' AND x.emp_id=? ORDER BY x.id DESC', u.org, u.emp);
+});
+route('POST', '/api/expenses', true, ({ u, body }) => {
+  need(body.category && Number(body.amount) > 0, 'category and positive amount required');
+  const id = run('INSERT INTO expenses(org_id,emp_id,category,amount,expense_date,note) VALUES(?,?,?,?,?,?)',
+    u.org, u.emp, body.category, Number(body.amount), body.expense_date || today(), body.note || '').lastInsertRowid;
+  return { id: Number(id) };
+});
+route('POST', '/api/expenses/:id/decision', true, ({ u, params, body }) => {
+  need(isHR(u) || u.role === 'manager', 'forbidden'); need(['approved', 'rejected'].includes(body.decision), 'approved/rejected required');
+  const x = one('SELECT * FROM expenses WHERE id=? AND org_id=?', params.id, u.org); if (!x) throw new HttpErr(404, 'not found');
+  need(x.emp_id !== u.emp, 'cannot approve your own expense');
+  run('UPDATE expenses SET status=?, decided_by=? WHERE id=?', body.decision, u.uid, x.id);
+  audit(u, 'expense.' + body.decision, `#${x.id} ${x.amount}`, 'payroll');
+  return { ok: true };
+});
+route('GET', '/api/loans', true, ({ u }) => isHR(u)
+  ? q('SELECT l.*, e.name emp_name FROM loans l JOIN employees e ON e.id=l.emp_id WHERE l.org_id=? ORDER BY l.id DESC', u.org)
+  : q('SELECT l.*, e.name emp_name FROM loans l JOIN employees e ON e.id=l.emp_id WHERE l.org_id=? AND l.emp_id=? ORDER BY l.id DESC', u.org, u.emp));
+route('POST', '/api/loans', true, ({ u, body }) => {
+  need(isHR(u), 'forbidden');
+  const emp = one('SELECT id,code FROM employees WHERE id=? AND org_id=?', body.emp_id, u.org); need(emp, 'employee not found');
+  const amt = Number(body.amount), mos = Math.max(1, Number(body.emi_months || 6)); need(amt > 0, 'positive amount required');
+  const emi = Math.round((amt / mos) * 100) / 100;
+  const id = run('INSERT INTO loans(org_id,emp_id,amount,emi_months,monthly_emi,remaining) VALUES(?,?,?,?,?,?)', u.org, emp.id, amt, mos, emi, amt).lastInsertRowid;
+  audit(u, 'loan.create', `${emp.code} ${amt} (${mos}m)`, 'payroll');
+  return { id: Number(id), monthly_emi: emi };
+});
+
+// --- Confidential Workplace Concerns ---
+route('GET', '/api/concerns', true, ({ u }) => {
+  if (isHR(u)) return q('SELECT id,category,details,anonymous,status,resolution_note,created_at, CASE WHEN anonymous=1 THEN NULL ELSE reporter_emp_id END reporter_emp_id FROM concerns WHERE org_id=? ORDER BY id DESC', u.org);
+  return q('SELECT id,category,details,anonymous,status,resolution_note,created_at FROM concerns WHERE org_id=? AND reporter_emp_id=? ORDER BY id DESC', u.org, u.emp);
+});
+route('POST', '/api/concerns', true, ({ u, body }) => {
+  need(body.details && body.details.trim(), 'details required');
+  const id = run('INSERT INTO concerns(org_id,reporter_emp_id,anonymous,category,details) VALUES(?,?,?,?,?)',
+    u.org, u.emp, body.anonymous !== false ? 1 : 0, body.category || 'Workplace', body.details.trim()).lastInsertRowid;
+  return { id: Number(id) };
+});
+route('PUT', '/api/concerns/:id', true, ({ u, params, body }) => {
+  need(isHR(u), 'forbidden');
+  run('UPDATE concerns SET status=?, resolution_note=? WHERE id=? AND org_id=?', body.status || 'Investigating', body.resolution_note || '', params.id, u.org);
+  return { ok: true };
+});
+
+// --- Tenant-Scoped Read-Only External HRMS API Keys ---
+const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
+route('GET', '/api/api-keys', true, ({ u }) => { need(u.role === 'org_admin', 'org_admin only'); return q('SELECT id,name,key_prefix,active,created_at FROM api_keys WHERE org_id=? ORDER BY id DESC', u.org); });
+route('POST', '/api/api-keys', true, ({ u, body }) => {
+  need(u.role === 'org_admin', 'org_admin only'); need(body.name, 'key name required');
+  const rawKey = 'hrms_ro_' + crypto.randomBytes(20).toString('hex');
+  const id = run('INSERT INTO api_keys(org_id,name,key_prefix,key_hash) VALUES(?,?,?,?)', u.org, body.name, rawKey.slice(0, 14), sha256(rawKey)).lastInsertRowid;
+  audit(u, 'apikey.create', body.name, 'admin');
+  return { id: Number(id), apiKey: rawKey, note: 'Copy now; it will not be shown again.' };
+});
+route('DELETE', '/api/api-keys/:id', true, ({ u, params }) => {
+  need(u.role === 'org_admin', 'org_admin only');
+  run('UPDATE api_keys SET active=0 WHERE id=? AND org_id=?', params.id, u.org);
+  return { ok: true };
+});
+route('GET', '/api/v1/directory', false, ({ req }) => {
+  const key = req.headers['x-api-key']; need(key, 'X-API-Key header required');
+  const row = one('SELECT org_id FROM api_keys WHERE key_hash=? AND active=1', sha256(String(key)));
+  if (!row) throw new HttpErr(401, 'invalid or revoked API key');
+  return { org_id: row.org_id, employees: q("SELECT code,name,email,department,designation,doj,status FROM employees WHERE org_id=? AND status='active'", row.org_id) };
+});
+
 // ---------- server ----------
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
 const server = http.createServer(async (req, res) => {
@@ -612,7 +898,7 @@ const server = http.createServer(async (req, res) => {
       if (r.r.auth) { u = unsign((req.headers.authorization || '').replace('Bearer ', '')); if (!u) return send(401, { error: 'unauthorized' }); }
       let raw = ''; for await (const c of req) { raw += c; if (raw.length > 2e6) throw new HttpErr(413, 'too large'); }
       let body = {}; if (raw) { try { body = JSON.parse(raw); } catch { throw new HttpErr(400, 'invalid JSON'); } }
-      return send(200, await r.r.fn({ u, body, params: r.m.groups || {} }));
+      return send(200, await r.r.fn({ req, u, body, params: r.m.groups || {} }));
     }
     const cleanPath = url.pathname === '/' || url.pathname.startsWith('/careers/') ? 'index.html' : url.pathname.replace(/^\/+/, '');
     const file = path.join(__dirname, 'public', cleanPath);
